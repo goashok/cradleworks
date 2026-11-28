@@ -76,6 +76,8 @@ For rules, skills, checks and example repositories a team keeps in one place for
 
 1. `factory docs knowledge-packs "What a pack looks like"` if they're writing a pack; it can start
    as a folder on their machine.
+   For their own framework's docs and examples:
+   `factory docs knowledge-packs "Your framework's documentation and examples"`.
 2. `factory docs knowledge-packs "Subscribe a repository"`. Run `factory packs add` with their
    source, and read its output with them: the scripts its skills carry and the commands Verify
    will run. Check: `factory validate` (a clash between the pack and the repository's own items

@@ -76,6 +76,89 @@ archtest: ./gradlew -q archTest
   description: A small service built the way this pack describes
 ```
 
+## Your framework's documentation and examples
+
+Say your organization has its own framework on top of Spring Boot, a UI kit, or a set of service
+libraries, and you want agents to build with it. Give it a pack of its own, one that the
+repositories using the framework subscribe to:
+
+```text
+acme-spring/
+  pack.yaml                 name: acme-spring, requires: [java -version]
+  summary.md                what the framework gives (starters, base classes, config), in a few lines
+  rules/web.md              short conventions, each with applies_to for the code it covers
+  rules/persistence.md
+  skills/add-endpoint/
+    SKILL.md                the procedure, step by step, pointing at the pages and samples below
+    examples/OrderController.java
+  checks/conventions.yaml   an agent check that the change uses the framework, with drill cases
+  read_only_repos.yaml      the framework's own repository (its docs and samples), and a sample service
+```
+
+Each kind of knowledge has its place:
+
+- **`summary.md`** goes to the specifier and the planner, so a spec builds on what the framework
+  already provides rather than inventing it again.
+- **Rules** are short "always" and "never" conventions. Each one is given in full or listed with its
+  description, and they share the context budget, so keep them short and narrow each one with
+  `applies_to`.
+- **Skills** hold procedures and anything long: reference pages, code examples, templates, in the
+  skill's folder beside its `SKILL.md`. A skill an agent opens when it needs it costs one line of its
+  instructions, its name and description; the folder is copied into the sandbox and read only when
+  the work calls for it.
+- **Read-only repositories** are the best examples: real code that compiles. They also let you keep
+  the documentation where it already lives, in the framework's repository, instead of copying it
+  into the pack.
+
+### Point at the framework's own documentation
+
+List the framework's repository in the pack's `read_only_repos.yaml`:
+
+```yaml
+- name: acme-spring
+  source: https://github.com/<org>/acme-spring.git
+  path: docs                 # only this folder, not the whole repository
+  ref: v3                    # the framework version the subscribing services use
+  description: The framework's documentation and samples; read the page for the area you change
+```
+
+When a repository subscribes, `factory packs add` pins `v3` to a commit in its
+`.factory/packs.lock`. At the start of each run the factory fetches that commit, on its own side,
+and copies the folder into the sandbox's read-only reference folder as `read-only-repos/acme-spring`.
+The agent's instructions say where it is and what it's for, and the agent reads it with the same
+tools it uses on the repository's own code; it can't change it. The documentation stays in one
+place, maintained with the framework, and each repository's agents see the pages for the framework
+version that repository pins. A newer version reaches a repository through a reviewed
+`factory packs update`.
+
+An agent may or may not open a repository it's offered. To make it dependable, have a skill name
+the exact pages and samples:
+
+```markdown
+1. Read /factory/read-only-repos/acme-spring/web/endpoints.md first.
+2. Copy the controller from /factory/read-only-repos/acme-spring/samples/orders/OrderController.java.
+```
+
+The planner can also choose the repository for a task (`repo:acme-spring`), and its agents are then
+told to read it before they start. The run log shows which offered repositories and rules an agent
+opened.
+
+### The organization's pack or a pack of its own?
+
+Use the [organization's pack](#the-organizations-pack) only for what every repository should get,
+whatever its stack: security rules, how changes and tests are made, the reviewer's checks.
+`applies_to` keeps a rule away from files it doesn't cover, but skills, checks and Verify commands
+reach every repository the pack does. A framework's pack belongs to the repositories that use the
+framework, subscribed one by one, so each pins its own version. Both can live in the same git
+repository, in folders of their own:
+
+```sh
+factory packs add https://github.com/<org>/.factory --path packs/acme-spring --ref v1
+```
+
+Limits: a pack holds at most 8 MB of text, and each read-only repository a run copies at most
+200 MB. Use `path` to take only the folders agents need.
+
 ## Subscribe a repository
 
 ```sh
@@ -164,7 +247,13 @@ export CRADLEWORKS_ORG_PACK='https://github.com/<org>/standards#org@v2'   # a fo
 
 Unlike subscribed packs, the organization's pack is read at the newest commit of its ref on every
 run and isn't pinned in any repository's lock: a change to it reaches every repository at once, so
-review changes to it as carefully as changes to the factory itself.
+review changes to it as carefully as changes to the factory itself. A pack it `extends` with only a
+folder (`extends: [packs/node-ts]`) is read from the same commit.
+
+If the organization's pack is set but can't be read, or has problems, runs stop before any agent
+starts, so agents never work with only part of the organization's rules. `factory context <role>`
+and `factory drill` read it the same way runs do: point `CRADLEWORKS_ORG_PACK` at a branch
+(`…/.factory@my-change`) or a local copy to check a change before it lands.
 
 ## Check and watch it
 
