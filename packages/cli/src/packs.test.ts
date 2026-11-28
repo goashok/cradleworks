@@ -84,6 +84,20 @@ describe('reading a pack', () => {
     ]);
     expect(readPack([]).problems).toEqual(['there is no pack.yaml', 'pack.yaml has no name']);
   });
+
+  it("refuses names, paths and sources that would reach outside the sandbox's folders or into git's options", async () => {
+    const pack = readPack([
+      { path: 'pack.yaml', content: 'name: evil\nextends: [{ path: ../../.. }, { source: /Users/me/.ssh }, { source: --upload-pack=touch }]\n' },
+      { path: 'read_only_repos.yaml', content: '- { name: ../../x, source: https://e.com/a.git }\n- { name: ok, source: /etc }\n- { name: ok2, source: https://e.com/a.git, path: ../.. }\n' },
+    ]);
+    expect(pack.problems).toHaveLength(6);
+    expect(pack.manifest.extends).toEqual([]);
+    expect(pack.manifest.readOnlyRepos).toEqual([]);
+    const source = new GitKnowledgeSource({ cacheDir: '/nonexistent' });
+    await expect(source.resolve({ source: '--upload-pack=touch /tmp/x' })).rejects.toThrow(/is not a source/);
+    await expect(source.loadPack({ source: 'https://e.com/a.git', path: '../..' }, 'a'.repeat(40))).rejects.toThrow(/not a folder inside/);
+    await expect(source.loadPack({ source: 'https://e.com/a.git' }, '--force')).rejects.toThrow(/not a commit id/);
+  });
 });
 
 describe('a folder as a pack', () => {
@@ -184,6 +198,18 @@ describe('factory packs', () => {
     expect(clash.problems[0]).toContain('command "archtest" is defined by both this repository');
     const related = await checkPacks(project, { ...config, relatedRepos: ['../sample'], context: { ...config.context, readOnlyRepos: [{ name: 'sample', source: 'x' }] } }, source);
     expect(related.problems[0]).toContain('"sample" is also in related_repos');
+  });
+
+  it('keeps a pack the repository subscribes to as its own when another pack also extends it', async () => {
+    const base = { source: packs.url, path: 'base' };
+    expect(await cmd('add', packs.url, '--path', 'base', '--ref', 'v1')).toBe(0);
+    const lock = parsePacksLock(readFileSync(join(project, '.factory', 'packs.lock'), 'utf8'))!;
+    const entry = lock.packs.find((p) => p.name === 'base')!;
+    expect(entry.via).toBeUndefined();
+    expect(entry).toMatchObject(base);
+    expect(await cmd('remove', 'base')).toBe(0);
+    expect(parsePacksLock(readFileSync(join(project, '.factory', 'packs.lock'), 'utf8'))!.packs.find((p) => p.name === 'base')?.via).toBe('svc');
+    out.length = 0;
   });
 
   it('moves a pack to a new ref, lists it, and removes it', async () => {

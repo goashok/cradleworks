@@ -68,7 +68,7 @@ the build and tests before finishing. The Verify station runs them again itself,
 | `packs[].source` | git URL or absolute folder | — | ✅ | Where the pack lives. A folder on this machine is fine for trying a pack; a factory elsewhere can't read it. |
 | `packs[].path` | path | the repository's root | ✅ | The pack's folder inside the source, the one holding `pack.yaml`. |
 | `packs[].ref` | branch or tag | the default branch | ✅ | What `factory packs update` follows. Runs always use the commit in `.factory/packs.lock`, never the newest one. |
-| `packs[].applies_to` | glob or list of globs | none | ✅ | Narrows the whole pack to these files: its scoped rules and skills are offered only when the work touches a match. Combined with each item's own `applies_to`, so both must match. |
+| `packs[].applies_to` | glob or list of globs | none | ✅ | Narrows the pack's rules to these files: they are listed for agents to read when the work gets there, rather than given in full, and the reviewer gets them when the change touches a match. Combined with each rule's own `applies_to`, so both must match. Skills, checks and commands are not narrowed. |
 | `read_only_repos` | list | none | ✅ | Other repositories agents may read but never change, such as a sample service or a shared library, cloned at their pinned commit into `read-only-repos/<name>` next to the checkout. Not the same as `related_repos`, which the factory changes: a repository may be in only one of the two. |
 | `read_only_repos[].name` | name | — | ✅ | How agents and the planner refer to it (`repo:<name>`); lowercase letters, digits and dashes. |
 | `read_only_repos[].source` | git URL or absolute folder | — | ✅ | Where it lives. |

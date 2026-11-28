@@ -39,6 +39,11 @@ export const isFolder = (source: string) => isAbsolute(source);
 const folderOf = (source: string) => source;
 
 const MAX_PACK_BYTES = 8 * 1024 * 1024;
+
+/** A folder inside a source: relative, and never climbing out of it. */
+const safePath = (p: string) => !isAbsolute(p) && !p.split(/[\\/]/).includes('..');
+/** A source git can be handed without reading it as an option. */
+const safeSource = (s: string) => s.trim() !== '' && !s.startsWith('-');
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
 /** Every file under `dir`, as text, paths relative to it; no `.git`. */
@@ -95,6 +100,14 @@ export function readPack(files: PackFile[], self?: KnowledgeRef & { commit?: str
       problems.push('pack.yaml: each of extends needs a source, a path, or both');
       continue;
     }
+    if (typeof entry.path === 'string' && !safePath(entry.path)) {
+      problems.push(`pack.yaml: extends path ${entry.path} must be a folder inside the source`);
+      continue;
+    }
+    if (typeof entry.source === 'string' && (isFolder(entry.source) || !safeSource(entry.source))) {
+      problems.push(`pack.yaml: extends source ${entry.source} must be a git URL; a pack can't point at folders on the factory's machine`);
+      continue;
+    }
     // A folder alone means a pack beside this one, at the same commit.
     const source = typeof entry.source === 'string' ? entry.source : self?.source;
     if (!source) continue;
@@ -106,6 +119,10 @@ export function readPack(files: PackFile[], self?: KnowledgeRef & { commit?: str
   const checks: PackManifest['checks'] = [];
   for (const f of files.filter((x) => /^checks\/[^/]+\.ya?ml$/.test(x.path))) {
     const checkName = f.path.replace(/^checks\//, '').replace(/\.ya?ml$/, '');
+    if (!SKILL_NAME.test(checkName)) {
+      problems.push(`${f.path}: "${checkName}" is not a usable check name (lowercase letters, digits and dashes)`);
+      continue;
+    }
     const c = yaml(f.path);
     if (!isMapping(c) || typeof c.skill !== 'string') {
       problems.push(`${f.path} needs a skill`);
@@ -138,6 +155,18 @@ export function readPack(files: PackFile[], self?: KnowledgeRef & { commit?: str
   for (const r of Array.isArray(rawRepos) ? rawRepos : rawRepos !== undefined ? [rawRepos] : []) {
     if (!isMapping(r) || typeof r.name !== 'string' || typeof r.source !== 'string') {
       problems.push('read_only_repos.yaml: each repository needs a name and a source');
+      continue;
+    }
+    if (!SKILL_NAME.test(r.name)) {
+      problems.push(`read_only_repos.yaml: "${r.name}" is not a usable name (lowercase letters, digits and dashes)`);
+      continue;
+    }
+    if (isFolder(r.source) || !safeSource(r.source)) {
+      problems.push(`read_only_repos.yaml: ${r.name}'s source must be a git URL; a pack can't point at folders on the factory's machine`);
+      continue;
+    }
+    if (typeof r.path === 'string' && !safePath(r.path)) {
+      problems.push(`read_only_repos.yaml: ${r.name}'s path must be a folder inside the repository`);
       continue;
     }
     readOnlyRepos.push({
@@ -181,9 +210,10 @@ export class GitKnowledgeSource implements KnowledgeSource {
   }
 
   async resolve(ref: KnowledgeRef): Promise<string> {
+    checkRef(ref);
     if (isFolder(ref.source)) return packHash(readFolder(this.#folder(ref), MAX_PACK_BYTES * 4));
     if (ref.ref && FULL_SHA.test(ref.ref)) return ref.ref;
-    const out = await this.#git(['ls-remote', ref.source, ...(ref.ref ? [ref.ref, `${ref.ref}^{}`] : ['HEAD'])], ref.source);
+    const out = await this.#git(['ls-remote', '--', ref.source, ...(ref.ref ? [ref.ref, `${ref.ref}^{}`] : ['HEAD'])], ref.source);
     const lines = out.split('\n').map((l) => l.split('\t')).filter((p): p is [string, string] => p.length === 2);
     const pick = (name: string) => lines.find(([, n]) => n === name)?.[0];
     const want = ref.ref;
@@ -193,6 +223,7 @@ export class GitKnowledgeSource implements KnowledgeSource {
   }
 
   async loadPack(ref: KnowledgeRef, commit: string): Promise<LoadedPack> {
+    checkRef(ref);
     const dir = await this.#checkout(ref, commit);
     const at = join(dir, isFolder(ref.source) ? '' : (ref.path ?? ''));
     if (!existsSync(at) || !statSync(at).isDirectory()) throw new AdapterError('not_found', `${ref.path ?? '.'} is not a folder in ${ref.source}`, { adapter: 'git-knowledge', operation: 'load' });
@@ -200,6 +231,7 @@ export class GitKnowledgeSource implements KnowledgeSource {
   }
 
   async materialize(ref: KnowledgeRef, commit: string, into: string): Promise<void> {
+    checkRef(ref);
     if (existsSync(into)) throw new AdapterError('conflict', `${into} already exists`, { adapter: 'git-knowledge', operation: 'materialize' });
     const dir = await this.#checkout(ref, commit);
     const at = join(dir, isFolder(ref.source) ? '' : (ref.path ?? ''));
@@ -220,6 +252,7 @@ export class GitKnowledgeSource implements KnowledgeSource {
       if (packHash(readFolder(dir, MAX_PACK_BYTES * 4)) !== commit) throw new AdapterError('conflict', `${dir} has changed since it was pinned; run \`factory packs update\``, { adapter: 'git-knowledge', operation: 'load' });
       return dir;
     }
+    if (!FULL_SHA.test(commit)) throw new AdapterError('invalid_input', `"${commit}" is not a commit id`, { adapter: 'git-knowledge', operation: 'load' });
     const key = createHash('sha256').update(ref.source.replace(/\.git$/, '')).digest('hex').slice(0, 16);
     const final = join(this.#options.cacheDir, key, commit);
     if (existsSync(join(final, '.done'))) return final;
@@ -228,10 +261,10 @@ export class GitKnowledgeSource implements KnowledgeSource {
     try {
       await this.#git(['init', '--quiet', scratch], ref.source);
       try {
-        await this.#git(['-C', scratch, 'fetch', '--quiet', '--depth', '1', ref.source, commit], ref.source);
+        await this.#git(['-C', scratch, 'fetch', '--quiet', '--depth', '1', '--', ref.source, commit], ref.source);
       } catch {
         // Some servers won't hand out a commit by its id: fetch everything, then pick it.
-        await this.#git(['-C', scratch, 'fetch', '--quiet', ref.source, '+refs/heads/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*'], ref.source);
+        await this.#git(['-C', scratch, 'fetch', '--quiet', '--', ref.source, '+refs/heads/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*'], ref.source);
       }
       await this.#git(['-C', scratch, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', commit], ref.source);
       writeFileSync(join(scratch, '.done'), commit);
@@ -257,6 +290,12 @@ export class GitKnowledgeSource implements KnowledgeSource {
       throw new AdapterError('unavailable', `git ${args.find((a) => !a.startsWith('-') && a !== '-C') ?? ''} failed for ${url}: ${detail}`, { adapter: 'git-knowledge', operation: 'fetch' });
     }
   }
+}
+
+function checkRef(ref: KnowledgeRef): void {
+  if (!safeSource(ref.source)) throw new AdapterError('invalid_input', `"${ref.source}" is not a source`, { adapter: 'git-knowledge', operation: 'resolve' });
+  if (ref.path && !safePath(ref.path)) throw new AdapterError('invalid_input', `${ref.path} is not a folder inside ${ref.source}`, { adapter: 'git-knowledge', operation: 'resolve' });
+  if (ref.ref?.startsWith('-')) throw new AdapterError('invalid_input', `"${ref.ref}" is not a ref`, { adapter: 'git-knowledge', operation: 'resolve' });
 }
 
 /** A token the code host gave this factory, as git's HTTP header, for that host's URLs only. */
@@ -291,6 +330,13 @@ export async function resolvePacks(config: ProjectConfig, source: KnowledgeSourc
     const same = packs.find((p) => p.name === name);
     if (same) {
       if (same.commit !== commit) throw new Error(`two versions of the pack "${name}" are needed (${same.commit.slice(0, 12)} and ${commit.slice(0, 12)}); subscribe to one version`);
+      // Subscribed to directly as well as extended: it's the repository's own subscription.
+      if (!via && same.via) {
+        delete same.via;
+        Object.assign(same, { source: ref.source, ...(ref.path ? { path: ref.path } : {}) });
+        if (ref.ref) same.ref = ref.ref;
+        else delete same.ref;
+      }
       return;
     }
     for (const parent of pack.manifest.extends) await visit(parent, name, depth + 1, [...chain, name]);
@@ -372,7 +418,7 @@ export async function checkPacks(repoRoot: string, config: ProjectConfig, source
     for (const command of pack.manifest.requires) requires.push({ pack: entry.name, command });
     if (files.length) {
       for (const item of layer.items) {
-        if (!item.scope.length) continue;
+        if (item.kind !== 'rule' || !item.scope.length) continue;
         if (!files.some((f) => item.scope.every((globs) => globs.some((g) => matchesGlob(f, g))))) notes.push(`${item.id} applies to ${item.scope.map((g) => g.join(', ')).join(' and ')}, which matches no file in this repository`);
       }
     }

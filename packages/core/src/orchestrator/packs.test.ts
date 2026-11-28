@@ -1,7 +1,7 @@
 // End to end on the fakes: a repository that subscribes to a knowledge pack, built, verified and
 // sent back with a cited rule; and the ways a pack can be wrong, which stop the run.
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -115,8 +115,11 @@ describe('a repository that subscribes to a pack', () => {
   it("gives each station the pack's part for it, runs the pack's command, and gives a cited rule back on rework", async () => {
     const p = await repoWith({ '.factory/packs.lock': lockFor(packFiles) });
     let sampleSeen = '';
+    // Each attempt's sandbox is new, though its id repeats: the sample must be there every time.
+    const samplePresent: boolean[] = [];
     const o = orchestrator(
       (req, n) => {
+        samplePresent.push(existsSync(join(/in (\/\S+\/read-only-repos\/sample)/.exec(req.rolePrompt)![1]!, 'src/Controller.java')));
         if (n === 1) {
           sampleSeen = readFileSync(join(/in (\/\S+\/read-only-repos\/sample)/.exec(req.rolePrompt)![1]!, 'src/Controller.java'), 'utf8');
           return [{ kind: 'tool', tool: 'Read', input: { file_path: /(\/\S+\/packs\/svc\/rules\/web\.md)/.exec(req.rolePrompt)![1] }, output: '' }, say('Done.'), { kind: 'write', path: 'fixed.txt', content: 'raw client\n' }];
@@ -139,6 +142,7 @@ describe('a repository that subscribes to a pack', () => {
     expect(builds[0]!.rolePrompt).toContain('- add-endpoint: Add an endpoint the house way');
     expect(builds[0]!.rolePrompt).not.toContain('Cite the pack rule');
     expect(sampleSeen).toBe('class Controller {}\n');
+    expect(samplePresent).toEqual([true, true, true]);
     // The reviewer gets the pack's prompt addition.
     expect(reviews[0]!.rolePrompt).toContain('The team\'s pack "svc" adds these instructions for your role (from svc/prompts/reviewer.md)');
     // The rework: the cited rule read first, and the reason given back.

@@ -283,7 +283,7 @@ are kept in `$CRADLEWORKS_HOME/packs/`. Nothing is committed. See
 | Command | Does |
 | --- | --- |
 | `list` | Each pinned pack (and the pack that extends it), its commit, and what it holds; then the read-only repositories |
-| `add <git-url> [--path <dir>] [--ref <ref>] [--applies-to <glob>]` | Adds the subscription to `factory.yaml`, keeping its comments, and pins the pack and what it extends. Prints what it holds, any scripts its skills carry, and each command Verify will run. `--applies-to` (repeatable) narrows the pack to those files |
+| `add <git-url> [--path <dir>] [--ref <ref>] [--applies-to <glob>]` | Adds the subscription to `factory.yaml`, keeping its comments, and pins the pack and what it extends. Prints what it holds, any scripts its skills carry, and each command Verify will run. `--applies-to` (repeatable) narrows the pack's rules to those files |
 | `add <folder>` | The same for a folder on this machine, pinned by a hash of its content; for trying a pack before publishing it |
 | `update [<name>...]` | Moves the named packs and read-only repositories (or all) to the newest commit of their ref. `--ref <ref>` with one pack name changes the ref it follows in `factory.yaml` |
 | `remove <name>` | Drops a subscribed pack from `factory.yaml` and its entries from the lock |

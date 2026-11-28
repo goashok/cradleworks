@@ -81,6 +81,8 @@ function withContext(rolePrompt: string, ctx: GivenContext): string {
 }
 
 /** A read-only repository larger than this is left out. */
+/** A read-only repository's name becomes a folder in the sandbox: nothing that could leave it. */
+const SAFE_NAME = /^[a-z0-9][a-z0-9-]*$/;
 const READ_ONLY_REPO_MAX_BYTES = 200 * 1024 * 1024;
 import { agentCheckPrompt, implementerPrompt, reviewerPrompt } from './prompts.ts';
 import { advisoryReason } from './drill.ts';
@@ -255,8 +257,10 @@ export class Orchestrator {
   readonly #statusShown = new Map<string, FactoryStatus>();
   readonly #announced = new Set<string>();
   /** What each sandbox's runs may be given, read once per sandbox; and the read-only repos already in it. */
-  readonly #knowledgeCache = new Map<string, Promise<LoadedKnowledge>>();
-  readonly #reposIn = new Map<string, Set<string>>();
+  // Per sandbox handle, not its id: a rework attempt's sandbox reuses the id but starts empty,
+  // and must read the base branch again.
+  readonly #knowledgeCache = new WeakMap<SandboxHandle, Map<string, Promise<LoadedKnowledge>>>();
+  readonly #reposIn = new WeakMap<SandboxHandle, Set<string>>();
 
   constructor(deps: OrchestratorDeps) {
     this.#deps = deps;
@@ -1804,13 +1808,14 @@ export class Orchestrator {
    * defining one name, a pack that doesn't match its lock) stops the run.
    */
   #knowledge(project: Project, sandbox: SandboxHandle, base: string, log: RunLog): Promise<LoadedKnowledge> {
-    const key = `${sandbox.id}\0${project.config.project}\0${base}`;
-    let found = this.#knowledgeCache.get(key);
+    const key = `${project.config.project}\0${base}`;
+    const cache = this.#knowledgeCache.get(sandbox) ?? new Map<string, Promise<LoadedKnowledge>>();
+    this.#knowledgeCache.set(sandbox, cache);
+    let found = cache.get(key);
     if (!found) {
       found = this.#loadKnowledge(project, sandbox, base, log);
-      this.#knowledgeCache.set(key, found);
-      found.catch(() => this.#knowledgeCache.delete(key));
-      while (this.#knowledgeCache.size > 64) this.#knowledgeCache.delete(this.#knowledgeCache.keys().next().value!);
+      cache.set(key, found);
+      found.catch(() => cache.delete(key));
     }
     return found;
   }
@@ -1885,7 +1890,7 @@ export class Orchestrator {
       if (!lock) throw new Error(`${PACKS_LOCK} is missing or unreadable on ${ref}: run \`factory packs update\` and merge the result`);
       const roots = new Map<string, string[]>();
       for (const sub of subscriptions) {
-        const entry = lock.packs.find((p) => !p.via && sameSource(p, sub));
+        const entry = lock.packs.find((p) => !p.via && sameSource(p, sub) && (p.ref ?? '') === (sub.ref ?? ''));
         if (!entry) throw new Error(`the pack ${refText(sub)} is not in ${PACKS_LOCK} on ${ref}: run \`factory packs update\` and merge the result`);
         roots.set(entry.name, sub.appliesTo ?? []);
       }
@@ -2013,12 +2018,15 @@ export class Orchestrator {
   /** Copies the read-only repositories a run is offered into the sandbox, once each; returns the ones that made it. */
   async #readOnlyRepos(repos: GivenKnowledge['repos'], lock: PacksLock | undefined, sandbox: SandboxHandle, log: RunLog): Promise<GivenKnowledge['repos']> {
     if (!repos.length) return repos;
-    const done = this.#reposIn.get(sandbox.id) ?? new Set<string>();
-    this.#reposIn.set(sandbox.id, done);
-    while (this.#reposIn.size > 64) this.#reposIn.delete(this.#reposIn.keys().next().value!);
+    const done = this.#reposIn.get(sandbox) ?? new Set<string>();
+    this.#reposIn.set(sandbox, done);
     const kept: GivenKnowledge['repos'] = [];
     const max = this.#deps.readOnlyRepoMaxBytes ?? READ_ONLY_REPO_MAX_BYTES;
     for (const r of repos) {
+      if (!SAFE_NAME.test(r.item.name)) {
+        await log.write({ type: 'read_only_repo_missing', name: r.item.name, source: r.item.ref.source, error: 'not a usable name (lowercase letters, digits and dashes)' });
+        continue;
+      }
       if (done.has(r.item.name)) {
         kept.push(r);
         continue;

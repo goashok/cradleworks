@@ -435,6 +435,9 @@ export function selectKnowledge(knowledge: Knowledge, sel: Selection, sandboxRoo
     : all
         .filter((i): i is SkillItem => i.kind === 'skill' && forRole(i, role))
         .map((item) => ({ item, load: item.alwaysFor.includes(role) || item.required || uses.has(`skill:${item.name}`) ? ('always' as const) : ('on-demand' as const) }));
+  // The repository's own skills fill the budget in the order this role lists them.
+  const roleOrder = (i: SkillItem) => (i.origin.layer === 'repo' ? (i.orderFor?.[role] ?? 0) : 0);
+  skills.sort((a, b) => roleOrder(a.item) - roleOrder(b.item));
   for (const s of skills) {
     const given: GivenSkill = { name: s.item.name, description: s.item.manifest.description, load: s.load, readAt: `${sandboxRoot}/${SKILLS_SUBDIR}/${s.item.name}`, body: s.item.manifest.body };
     const bytes = Buffer.byteLength(skillsPrompt([given]));

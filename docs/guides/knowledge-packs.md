@@ -35,16 +35,16 @@ version: 3.2                     # shown in logs; the commit is what's pinned
 description: How we build Spring services
 extends: [base]                  # another pack: a folder beside this one, or { source, path, ref }
 requires: [java -version]        # commands that must succeed in the project's image
-applies_to: [services/**]        # optional: the whole pack covers only these files
+applies_to: [services/**]        # optional: the pack's rules cover only these files
 ```
 
-A rule or a skill's `SKILL.md` can start with front matter that says who gets it and when:
+A rule, or a skill's `SKILL.md`, can start with front matter that says who gets it:
 
 ```markdown
 ---
 description: How HTTP endpoints are declared
 roles: [implementer, reviewer]   # default: every role
-applies_to: [src/main/**/web/**] # offered only when the work touches these files
+applies_to: [src/main/**/web/**] # rules only: the files it is about
 required: true                   # always read first, and a repository can't leave it out
 ---
 Declare endpoints with the shared starter's annotations...
@@ -103,9 +103,10 @@ a repository only through a reviewed `factory packs update`.
 The factory fetches packs itself, on its own side; nothing in the sandbox can reach the pack's
 source. For each run:
 
-- **Rules** that are required, unscoped, or about the files a task touches are given in full.
-  The rest are listed by path and description, for the agent to open when its work gets there.
-  The reviewer gets the rules that cover the files the change touched.
+- **Rules** that are required, chosen for the task, or not limited by `applies_to` are given in
+  full. The rest are listed by path, description and the files they cover, for the agent to open
+  when its work gets there. The reviewer also gets in full the rules that cover the files the
+  change touched.
 - **Skills** are offered on demand, the same as a repository's own, or given in full when they are
   required, `always`, or chosen for the task.
 - **Summaries** go to the specifier and the planner, so a spec builds on what the pack provides
@@ -113,11 +114,13 @@ source. For each run:
 - **The planner chooses.** It sees a list of the packs' skills, rules and read-only repositories
   and names the ones each task should use (`skill:add-endpoint`, `repo:sample-service`). The
   implementer, tester and reviewer of that task get those in full.
-- **Read-only repositories** are cloned at their pinned commit into `read-only-repos/<name>` next to
+- **Read-only repositories** are cloned at the commit pinned in `.factory/packs.lock` (the
+  organization's pack's at their newest) into `read-only-repos/<name>` next to
   the checkout. Agents can read and copy from them; changes there are never kept. Unlike
   [`related_repos`](../reference/configuration.md), which the factory changes, they are only for reading.
-- **Checks and commands** join Verify's: the pack's commands run after the repository's own, and
-  its checks after the repository's checks.
+- **Checks and commands** join Verify's, on every change: the pack's commands run with the
+  repository's own (a pack command named `build`, `lint` or `test` takes that place when the
+  repository has none), and its checks after the repository's checks.
 - **Citations.** The reviewer and agent checks can name the rule a finding breaks. On rework, that
   rule is given to the implementer in full.
 
