@@ -27,6 +27,8 @@ export interface Stats {
   verify: { runs: number; pass: number; rework: number; escalate: number };
   gates: Record<string, { approved: number; rejected: number; byPerson: number }>;
   agentChecks: Record<string, { runs: number; rework: number; escalate: number; couldNotCheck: number; blocking: number }>;
+  /** Rules reviews and agent checks named as broken: how often, and on how many tasks. */
+  citedRules: Record<string, { citations: number; tasks: number }>;
   costUsd: number;
   costPerMergedUsd: number;
   /** Median hours from the request to the task's merge. */
@@ -60,6 +62,7 @@ export function computeStats(items: StatsItem[], since: Date, until: Date): Stat
     verify: { runs: 0, pass: 0, rework: 0, escalate: 0 },
     gates: {},
     agentChecks: {},
+    citedRules: {},
     costUsd: 0,
     costPerMergedUsd: 0,
     medianHoursToMerge: 0,
@@ -68,6 +71,7 @@ export function computeStats(items: StatsItem[], since: Date, until: Date): Stat
   const hoursToMerge: number[] = [];
   let reworkMerged = 0;
   const configs = new Map<string, { firstSeen: string; lastSeen: string; verifies: number; passed: number }>();
+  const ruleTasks = new Map<string, Set<string>>();
   for (const { wi, events } of inPeriod) {
     stats.workItemStates[wi.state] = (stats.workItemStates[wi.state] ?? 0) + 1;
     stats.costUsd += wi.spentUsd;
@@ -99,6 +103,14 @@ export function computeStats(items: StatsItem[], since: Date, until: Date): Stat
         hoursToMerge.push((Date.parse(e.at) - received) / 3_600_000);
       } else if (e.type === 'task_evidence_recorded') {
         const ev = p.evidence as Evidence;
+        for (const c of [...(ev.review?.citations ?? []), ...(ev.agentChecks ?? []).flatMap((a) => a.citations ?? [])]) {
+          if (!c.rule) continue;
+          const rule = c.rule.replace(/^rule:/, '');
+          (stats.citedRules[rule] ??= { citations: 0, tasks: 0 }).citations++;
+          const seen = ruleTasks.get(rule) ?? new Set<string>();
+          seen.add(String(p.taskId ?? wi.id));
+          ruleTasks.set(rule, seen);
+        }
         for (const c of ev.agentChecks ?? ([] as AgentCheckResult[])) {
           const s = (stats.agentChecks[c.name] ??= { runs: 0, rework: 0, escalate: 0, couldNotCheck: 0, blocking: 0 });
           s.runs++;
@@ -119,6 +131,7 @@ export function computeStats(items: StatsItem[], since: Date, until: Date): Stat
       }
     }
   }
+  for (const [rule, seen] of ruleTasks) stats.citedRules[rule]!.tasks = seen.size;
   stats.reworkPerMerged = stats.tasks.merged ? reworkMerged / stats.tasks.merged : 0;
   stats.costPerMergedUsd = stats.tasks.merged ? stats.costUsd / stats.tasks.merged : 0;
   stats.medianHoursToMerge = median(hoursToMerge);
@@ -146,6 +159,11 @@ export function formatStats(s: Stats, project?: string): string {
   }
   for (const [name, c] of Object.entries(s.agentChecks)) {
     out.push(`  agent check ${name}: ${c.runs} runs, ${c.rework} sent back, ${c.escalate} escalated, ${c.couldNotCheck} couldn't check${c.blocking < c.runs ? ` (${c.runs - c.blocking} as advisory)` : ''}`);
+  }
+  const cited = Object.entries(s.citedRules).sort((a, b) => b[1].citations - a[1].citations);
+  if (cited.length) {
+    out.push('  rules cited as broken (by reviews and agent checks):');
+    for (const [rule, c] of cited.slice(0, 10)) out.push(`    ${rule}: ${c.citations} time${c.citations === 1 ? '' : 's'}, on ${c.tasks} task${c.tasks === 1 ? '' : 's'}`);
   }
   out.push(`  cost             $${s.costUsd.toFixed(2)} in all, $${s.costPerMergedUsd.toFixed(2)} per merged task`);
   if (t.merged) out.push(`  time to merge    median ${s.medianHoursToMerge < 1 ? `${Math.round(s.medianHoursToMerge * 60)} min` : `${s.medianHoursToMerge.toFixed(1)} h`} from the request`);

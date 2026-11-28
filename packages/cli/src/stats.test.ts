@@ -50,4 +50,12 @@ describe('factory stats', () => {
     expect(text).toContain('time to merge    median 2.0 h from the request');
     expect(text).toContain('aaaaaaaaaa  2026-11-20 to 2026-11-20: 2 Verify runs, 1 passed (50%)');
   });
+
+  it('counts the rules reviews and checks cited as broken, and on how many tasks', () => {
+    const cite = (taskId: string, rule: string) => ({ taskId, evidence: { verdict: 'rework', verifiedAt: '2026-11-20T10:10:00Z', review: { verdict: 'rework', risk: 'low', reasons: ['x'], citations: [{ rule: `rule:${rule}`, reason: 'x' }] }, agentChecks: [{ name: 'sec', verdict: 'rework', reasons: ['y'], citations: [{ rule: 'svc/rules/sql.md', reason: 'y' }] }] } });
+    const wi = { id: 'wi', state: 'merged', spentUsd: 0, tasks: [task({ id: 't1' }), task({ id: 't2' })] } as unknown as WorkItem;
+    const s = computeStats([{ wi, events: [ev('work_item_received', '2026-11-20T10:00:00Z'), ev('task_evidence_recorded', '2026-11-20T10:10:00Z', cite('t1', 'svc/rules/http.md')), ev('task_evidence_recorded', '2026-11-20T10:20:00Z', cite('t2', 'svc/rules/http.md'))] }], new Date('2026-11-01'), new Date('2026-12-01'));
+    expect(s.citedRules).toEqual({ 'svc/rules/http.md': { citations: 2, tasks: 2 }, 'svc/rules/sql.md': { citations: 2, tasks: 2 } });
+    expect(formatStats(s)).toContain('    svc/rules/http.md: 2 times, on 2 tasks');
+  });
 });

@@ -191,7 +191,8 @@ Measures the factory on a suite of tasks with hidden tests. See
 
 How the factory did on work received in the last `--days` days (default 30), from the event store:
 work items and tasks by outcome, first-time passes, rework rounds per merged task, Verify's
-verdicts, each gate's decisions, each agent check's catches, cost per merged task, the median time
+verdicts, each gate's decisions, each agent check's catches, the rules reviews and checks cited
+as broken (most cited first), cost per merged task, the median time
 from request to merge, and Verify runs by the `.factory/` config they ran under. `--project`
 narrows it to one project; `--json` prints the numbers as one object.
 
@@ -199,7 +200,8 @@ narrows it to one project; `--json` prints the numbers as one object.
 
 Hands each agent check (`verify.agent_checks`) its known-bad changes from
 `.factory/drill/<check>/` and every known-good one from `.factory/drill/controls/`, and the
-reviewer its own from `.factory/drill/reviewer/` when there are any. Each case is a `.patch`
+reviewer its own from `.factory/drill/reviewer/` when there are any. A check from a knowledge pack
+uses the pack's own cases in its `drill/<check>/`, and any in `.factory/drill/<check>/`. Each case is a `.patch`
 with a `.md` of the task beside it. A known-bad case passed once runs again, and is missed only
 if it passes both times; `known-misses.txt` lists cases reported but not counted.
 
