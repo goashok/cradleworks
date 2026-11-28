@@ -7,3 +7,4 @@ export { ScriptedAgentRuntime, type Script, type ScriptStep } from './scripted-a
 export { InMemoryStateStore } from './in-memory-state-store.ts';
 export { FakeCI, type FakeRunSpec } from './fake-ci.ts';
 export { FakeTracker, type FakeTrackerOptions } from './fake-tracker.ts';
+export { InMemoryKnowledgeSource, type FakeKnowledgeRepo } from './in-memory-knowledge-source.ts';

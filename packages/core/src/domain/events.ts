@@ -17,6 +17,8 @@ export interface PlannedTask {
   description?: string;
   /** Project the task changes, when it isn't the work item's own (a related repo). */
   repo?: string;
+  /** Knowledge the plan chose for it: `skill:x`, `rule:<id>`, `repo:x`. */
+  uses?: string[];
 }
 
 export type WorkItemEvent =

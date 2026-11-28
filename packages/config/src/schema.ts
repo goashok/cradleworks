@@ -6,7 +6,7 @@ import { parseAllowEntry } from '@cradleworks/interfaces';
 export type Path = ReadonlyArray<string | number>;
 
 export type Field =
-  | { kind: 'string'; required?: boolean; doc?: string }
+  | { kind: 'string'; required?: boolean; doc?: string; check?: (value: string) => string | undefined }
   | { kind: 'enum'; values: readonly string[]; required?: boolean }
   | { kind: 'number'; required?: boolean; min?: number; max?: number; integer?: boolean; exclusiveMin?: boolean }
   | { kind: 'boolean'; required?: boolean }
@@ -18,7 +18,9 @@ export type Field =
       fields: Record<string, Field>;
       /** Schema for keys not listed in `fields`. Absent = unknown keys are errors. */
       extra?: Field;
-    };
+    }
+  /** A list whose items each follow `item`. */
+  | { kind: 'list'; required?: boolean; item: Field; check?: (items: unknown[]) => string | undefined };
 
 export interface Issue {
   path: Path;
@@ -43,6 +45,36 @@ const AGENT_CHOICE: Field = {
 };
 
 const GATE_MODE: Field = { kind: 'enum', values: ['human', 'ai', 'skip'], required: true };
+
+const REPO_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+/** Where a pack or read-only repository comes from: a git URL or an absolute folder path. */
+const SOURCE: Field = { kind: 'string', required: true };
+const uniqueNames = (items: unknown[]) => {
+  const names = items.map((i) => (i && typeof i === 'object' ? (i as { name?: unknown }).name : undefined)).filter((n): n is string => typeof n === 'string');
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  return twice ? `the name "${twice}" is used twice` : undefined;
+};
+
+const PACK: Field = {
+  kind: 'object',
+  fields: {
+    source: SOURCE,
+    path: { kind: 'string' },
+    ref: { kind: 'string' },
+    applies_to: { kind: 'stringList' },
+  },
+};
+
+const READ_ONLY_REPO: Field = {
+  kind: 'object',
+  fields: {
+    name: { kind: 'string', required: true, check: (n) => (REPO_NAME.test(n) ? undefined : `"${n}" is not a name (lowercase letters, digits, dots, dashes and underscores)`) },
+    source: SOURCE,
+    path: { kind: 'string' },
+    ref: { kind: 'string' },
+    description: { kind: 'string' },
+  },
+};
 
 export const FACTORY_YAML: Field = {
   kind: 'object',
@@ -95,6 +127,12 @@ export const FACTORY_YAML: Field = {
       fields: {
         include: { kind: 'stringList', required: true },
         rules: { kind: 'stringList', required: true },
+        /** Knowledge packs, pinned in .factory/packs.lock. */
+        packs: { kind: 'list', item: PACK },
+        /** Repositories agents may read, never change. */
+        read_only_repos: { kind: 'list', item: READ_ONLY_REPO, check: uniqueNames },
+        /** Items from packs to leave out, by id. */
+        overrides: { kind: 'stringList' },
       },
     },
     gates: {
@@ -189,7 +227,22 @@ export function validate(value: unknown, field: Field, path: Path = [], issues: 
     case 'string':
       if (typeof value !== 'string') issues.push({ path, message: `${where} must be a string (got ${describe(value)})` });
       else if (value.trim() === '') issues.push({ path, message: `${where} must not be empty` });
+      else {
+        const problem = field.check?.(value);
+        if (problem) issues.push({ path, message: `${where}: ${problem}` });
+      }
       break;
+
+    case 'list': {
+      if (!Array.isArray(value)) {
+        issues.push({ path, message: `${where} must be a list (got ${describe(value)})` });
+        break;
+      }
+      value.forEach((item, i) => validate(item, { ...field.item, required: true } as Field, [...path, i], issues));
+      const problem = field.check?.(value);
+      if (problem) issues.push({ path, message: `${where}: ${problem}` });
+      break;
+    }
 
     case 'enum':
       if (typeof value !== 'string' || !field.values.includes(value)) {

@@ -159,7 +159,13 @@ interface RawConfig {
   adapters: ProjectConfig['adapters'];
   runtime: { agent: string; model: string; roles?: Record<string, { agent?: string; model?: string; skills?: string | string[]; always_skills?: string | string[] }> };
   stack: { image: string; build: string; test: string; [name: string]: string };
-  context: { include: string | string[]; rules: string | string[] };
+  context: {
+    include: string | string[];
+    rules: string | string[];
+    packs?: Array<{ source: string; path?: string; ref?: string; applies_to?: string | string[] }>;
+    read_only_repos?: Array<{ name: string; source: string; path?: string; ref?: string; description?: string }>;
+    overrides?: string | string[];
+  };
   gates: { spec_approval: RawGate; plan_check: RawGate; change_approval: RawGate; auto_merge: boolean };
   budgets: { per_task_usd: number; per_user_daily_usd?: number; per_user_monthly_usd?: number; max_rework_loops: number };
   specs: 'repo' | 'factory';
@@ -204,7 +210,32 @@ function toProjectConfig(raw: RawConfig): ProjectConfig {
     adapters: { ...raw.adapters },
     runtime: { agent: raw.runtime.agent, model: raw.runtime.model, roles: toRoles(raw.runtime.roles ?? {}) },
     stack: { image, commands },
-    context: { include: list(raw.context.include), rules: list(raw.context.rules) },
+    context: {
+      include: list(raw.context.include),
+      rules: list(raw.context.rules),
+      ...(raw.context.packs?.length
+        ? {
+            packs: raw.context.packs.map((p) => ({
+              source: p.source,
+              ...(p.path !== undefined ? { path: p.path } : {}),
+              ...(p.ref !== undefined ? { ref: p.ref } : {}),
+              ...(p.applies_to !== undefined ? { appliesTo: list(p.applies_to) } : {}),
+            })),
+          }
+        : {}),
+      ...(raw.context.read_only_repos?.length
+        ? {
+            readOnlyRepos: raw.context.read_only_repos.map((r) => ({
+              name: r.name,
+              source: r.source,
+              ...(r.path !== undefined ? { path: r.path } : {}),
+              ...(r.ref !== undefined ? { ref: r.ref } : {}),
+              ...(r.description !== undefined ? { description: r.description } : {}),
+            })),
+          }
+        : {}),
+      ...(raw.context.overrides !== undefined && list(raw.context.overrides).length ? { overrides: list(raw.context.overrides) } : {}),
+    },
     gates: {
       specApproval: gate(raw.gates.spec_approval),
       planCheck: gate(raw.gates.plan_check),

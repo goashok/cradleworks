@@ -169,9 +169,21 @@ export function parseReview(text: string | undefined, model: string): ReviewResu
     const v = value as { verdict?: unknown; risk?: unknown; reasons?: unknown };
     if (v.verdict !== 'pass' && v.verdict !== 'rework' && v.verdict !== 'escalate') continue;
     const risk = v.risk === 'low' || v.risk === 'medium' || v.risk === 'high' ? v.risk : 'medium';
-    const reasons = Array.isArray(v.reasons) ? v.reasons.filter((r): r is string => typeof r === 'string' && r.trim() !== '').map((r) => r.trim()) : [];
+    // A reason is a sentence, or {"reason", "rule", "file"} when it rests on one of the team's rules.
+    const reasons: string[] = [];
+    const citations: NonNullable<ReviewResult['citations']> = [];
+    for (const r of Array.isArray(v.reasons) ? (v.reasons as unknown[]) : []) {
+      if (typeof r === 'string' && r.trim()) reasons.push(r.trim());
+      else if (r && typeof r === 'object' && typeof (r as { reason?: unknown }).reason === 'string' && (r as { reason: string }).reason.trim()) {
+        const c = r as { reason: string; rule?: unknown; file?: unknown };
+        const rule = typeof c.rule === 'string' && c.rule.trim() ? c.rule.trim() : undefined;
+        const file = typeof c.file === 'string' && c.file.trim() ? c.file.trim() : undefined;
+        reasons.push(`${c.reason.trim()}${file ? ` (${file})` : ''}${rule ? ` [rule: ${rule}]` : ''}`);
+        if (rule) citations.push({ rule, ...(file ? { file } : {}), reason: c.reason.trim() });
+      }
+    }
     if (v.verdict !== 'pass' && reasons.length === 0) reasons.push('The reviewer gave no reason.');
-    return { verdict: v.verdict, risk, reasons, model };
+    return { verdict: v.verdict, risk, reasons, model, ...(citations.length ? { citations } : {}) };
   }
   return unreadable('no JSON object with a verdict was found');
 }

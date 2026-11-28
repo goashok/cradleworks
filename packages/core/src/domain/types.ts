@@ -67,6 +67,8 @@ export interface Task {
   dependsOn: string[];
   size: TaskSize;
   description?: string;
+  /** Knowledge the plan chose for it, given to its implementer, tester and reviewer: `skill:x`, `rule:<id>`, `repo:x`. */
+  uses?: string[];
   state: TaskState;
   branch?: string;
   pr?: ExternalRef;
@@ -152,6 +154,15 @@ export interface ReviewResult {
   risk: 'low' | 'medium' | 'high';
   reasons: string[];
   model: string;
+  /** Reasons that name the team rule they rest on: given back to the implementer with the rule. */
+  citations?: Citation[];
+}
+
+/** A reason that rests on a team rule: which rule (`rule:<id>`), and where in the change. */
+export interface Citation {
+  rule?: string;
+  file?: string;
+  reason: string;
 }
 
 /** One agent check's verdict: a reviewer with one focus, given a skill. */

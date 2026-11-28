@@ -124,6 +124,8 @@ export interface PlanDraftTask {
   repo?: string;
   /** Why this task needs nothing from the tasks in other repositories it isn't ordered with. */
   independent?: string;
+  /** Knowledge from the team's packs that its implementer, tester and reviewer should follow. */
+  uses?: string[];
 }
 
 export function plannerPrompt(contextFiles: string[]): string {
@@ -211,6 +213,7 @@ export function parsePlan(text: string | undefined): PlanDraftTask[] | undefined
         criteria: Array.isArray(t.criteria) ? t.criteria.filter((c): c is number => Number.isInteger(c)) : [],
         ...(typeof t.repo === 'string' && t.repo.trim() ? { repo: t.repo.trim() } : {}),
         ...(typeof t.independent === 'string' && t.independent.trim() ? { independent: t.independent.trim() } : {}),
+        ...(Array.isArray(t.uses) && t.uses.some((u) => typeof u === 'string' && u.trim()) ? { uses: [...new Set(t.uses.filter((u): u is string => typeof u === 'string' && u.trim() !== '').map((u) => u.trim()))] } : {}),
       });
     }
     return tasks;
@@ -218,7 +221,7 @@ export function parsePlan(text: string | undefined): PlanDraftTask[] | undefined
 }
 
 /** What's wrong with a plan, by the rules every plan must keep. Empty = fine. */
-export function checkPlan(tasks: PlanDraftTask[], criteriaCount: number, repos: { main: string; related: string[] }, followUps: FollowUp[] = []): string[] {
+export function checkPlan(tasks: PlanDraftTask[], criteriaCount: number, repos: { main: string; related: string[] }, followUps: FollowUp[] = [], offered?: readonly string[]): string[] {
   const problems: string[] = [];
   if (tasks.length === 0) return ['the plan has no tasks'];
   if (tasks.length > MAX_TASKS) problems.push(`the plan has ${tasks.length} tasks; at most ${MAX_TASKS}`);
@@ -232,6 +235,7 @@ export function checkPlan(tasks: PlanDraftTask[], criteriaCount: number, repos: 
     if (t.size === 'large') problems.push(`task ${t.key} is large; split it`);
     if (t.repo && t.repo !== repos.main && !repos.related.includes(t.repo)) problems.push(`task ${t.key} names repo "${t.repo}", which is not offered`);
     for (const c of t.criteria) if (c < 1 || c > criteriaCount) problems.push(`task ${t.key} covers criterion ${c}, which does not exist`);
+    for (const u of t.uses ?? []) if (!offered?.includes(u)) problems.push(`task ${t.key} uses "${u}", which is not in the list of the team's knowledge you were given`);
   }
   for (const t of tasks) for (const d of t.dependsOn) if (!keys.has(d)) problems.push(`task ${t.key} depends on unknown task ${d}`);
   if (hasCycle(tasks)) problems.push('the dependencies form a cycle');

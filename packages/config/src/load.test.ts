@@ -114,6 +114,52 @@ describe('valid config', () => {
   });
 });
 
+describe('knowledge packs', () => {
+  const PACKS = `${MINIMAL}context:
+  packs:
+    - source: https://example.com/packs.git
+      path: java-service
+      ref: v3.2
+    - source: /opt/packs/web
+      applies_to: web/**
+  read_only_repos:
+    - name: sample-service
+      source: https://example.com/sample.git
+      ref: main
+      description: a service built the house way
+  overrides: [java-service/rules/logging.md]
+`;
+
+  it('reads packs, read-only repositories and overrides', () => {
+    const config = parseProjectConfig(project(PACKS), DEFAULTS);
+    expect(config.context).toEqual({
+      include: ['.'],
+      rules: ['.factory/rules/*.md'],
+      packs: [{ source: 'https://example.com/packs.git', path: 'java-service', ref: 'v3.2' }, { source: '/opt/packs/web', appliesTo: ['web/**'] }],
+      readOnlyRepos: [{ name: 'sample-service', source: 'https://example.com/sample.git', ref: 'main', description: 'a service built the house way' }],
+      overrides: ['java-service/rules/logging.md'],
+    });
+  });
+
+  it('points at a pack without a source, an unknown key and a repository name used twice', () => {
+    const text = `${MINIMAL}context:
+  packs:
+    - path: x
+      version: 2
+  read_only_repos:
+    - { name: a, source: s }
+    - { name: a, source: t }
+    - { name: Bad Name, source: u }
+`;
+    expect(issuesOf(text).map((i) => `${i.line} ${i.message}`)).toEqual([
+      '9 context.packs.0.source is required',
+      '11 unknown key context.packs.0.version',
+      '13 context.read_only_repos: the name "a" is used twice',
+      '15 context.read_only_repos.2.name: "Bad Name" is not a name (lowercase letters, digits, dots, dashes and underscores)',
+    ]);
+  });
+});
+
 describe('bad config gives line-numbered errors', () => {
   it('accepts host, host:port and *.domain allow-list entries', () => {
     const text = `${MINIMAL}sandbox:\n  network:\n    mode: allowlist\n    allow:\n      - repo.maven.apache.org\n      - registry.npmjs.org:443\n      - "*.githubusercontent.com"\n`;

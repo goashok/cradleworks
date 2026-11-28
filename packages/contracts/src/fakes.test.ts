@@ -12,12 +12,14 @@ import {
   describeSandboxContract,
   describeSourceControlContract,
   describeStateStoreContract,
+  describeKnowledgeSourceContract,
 } from './index.ts';
 import {
   createBareRepo,
   FakeCI,
   FakeTracker,
   InMemoryStateStore,
+  InMemoryKnowledgeSource,
   LocalGitSourceControl,
   localRepoRef,
   ProcessSandbox,
@@ -129,4 +131,10 @@ describeTrackerContract('fake tracker', async () => {
   const item = tracker.addItem({ project: 'acme/shop', title: 'Export orders', body: 'As CSV.', author: 'alex', labels: ['factory'] });
   tracker.allowApprover('sam');
   return { adapter: tracker, project: 'acme/shop', item, label: 'factory', approver: 'sam', stranger: 'mallory', missing: { id: 'acme/shop#999', url: '' }, watchSeconds: 2, cleanup: async () => {} };
+});
+
+describeKnowledgeSourceContract('in-memory fake', async () => {
+  const at = (rule: string) => ({ 'packs/demo/pack.yaml': 'name: demo\n', 'packs/demo/rules/a.md': rule, 'packs/outside.md': 'not the pack\n' });
+  const adapter = new InMemoryKnowledgeSource({ 'https://example.com/packs.git': { commits: { c1: at('A rule.\n'), c2: at('A rule, changed.\n') }, refs: { v1: 'c1', v2: 'c2', HEAD: 'c2' } } });
+  return { adapter, pack: { source: 'https://example.com/packs.git', path: 'packs/demo' }, cleanup: async () => undefined };
 });

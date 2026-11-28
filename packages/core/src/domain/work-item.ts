@@ -107,7 +107,7 @@ function mutate(wi: WorkItem, event: WorkItemEvent): void {
       }
       if (hasCycle(event.tasks)) fail('task dependencies must not form a cycle');
       const specId = wi.spec?.specId ?? fail('no approved spec');
-      wi.proposedTasks = event.tasks.map((t) => newTask(t.taskId, specId, t.title, t.dependsOn, t.size, t.description, t.repo));
+      wi.proposedTasks = event.tasks.map((t) => newTask(t.taskId, specId, t.title, t.dependsOn, t.size, t.description, t.repo, t.uses));
       if (event.followUps?.length) wi.followUps = [...event.followUps];
       else delete wi.followUps;
       return;
@@ -430,7 +430,7 @@ function rollUp(tasks: Task[]): WorkItemState {
   return 'in_progress';
 }
 
-function newTask(id: string, specId: string, title: string, dependsOn: string[], size: Task['size'], description?: string, repo?: string): Task {
+function newTask(id: string, specId: string, title: string, dependsOn: string[], size: Task['size'], description?: string, repo?: string, uses?: string[]): Task {
   return {
     id,
     specId,
@@ -439,6 +439,7 @@ function newTask(id: string, specId: string, title: string, dependsOn: string[],
     size,
     ...(description !== undefined ? { description } : {}),
     ...(repo !== undefined ? { repo } : {}),
+    ...(uses?.length ? { uses: [...uses] } : {}),
     state: 'queued',
     reworkLoops: 0,
     gateReworks: 0,

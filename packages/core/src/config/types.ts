@@ -2,7 +2,7 @@
 // factory-wide defaults and validated (Build spec, section 6). Parsing lives outside the
 // core; the core only consumes this shape.
 
-import type { AgentRole, NetworkPolicy } from '@cradleworks/interfaces';
+import type { AgentRole, KnowledgeRef, NetworkPolicy } from '@cradleworks/interfaces';
 import type { GateMode } from '../domain/types.ts';
 
 export interface AgentChoice {
@@ -43,6 +43,12 @@ export interface ProjectConfig {
     include: string[];
     /** Glob patterns for rule files loaded into every agent. */
     rules: string[];
+    /** Knowledge packs this repository subscribes to, pinned in `.factory/packs.lock`. */
+    packs?: PackSubscription[];
+    /** Repositories agents may read but never change, beyond the ones its packs name. */
+    readOnlyRepos?: Array<KnowledgeRef & { name: string; description?: string }>;
+    /** Items from packs this repository leaves out, by id (`<pack>/rules/x.md`, `<pack>/skills/x`). */
+    overrides?: string[];
   };
   gates: {
     specApproval: GateMode;
@@ -93,6 +99,12 @@ export function resolveAgent(config: ProjectConfig, role: AgentRole): AgentChoic
 }
 
 /** `verify.agent_checks.<name>`: a reviewer with one focus, whose verdict counts as one of Verify's checks. */
+/** One entry of `context.packs`. */
+export interface PackSubscription extends KnowledgeRef {
+  /** Globs: narrows every item of the pack to these files. */
+  appliesTo?: string[];
+}
+
 export interface AgentCheckConfig {
   name: string;
   /** A skill in `.factory/skills/`, given to the check whole. */
@@ -103,4 +115,6 @@ export interface AgentCheckConfig {
   maxShare: number;
   agent?: string;
   model?: string;
+  /** For a check from a pack: its drill cases' files, as `.factory/drill/<name>/…` paths. */
+  drill?: string[];
 }

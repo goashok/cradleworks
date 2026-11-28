@@ -7,3 +7,4 @@ export { describeAgentRuntimeContract, type AgentRuntimeFixture } from './agent-
 export { describeStateStoreContract, type StateStoreFixture } from './state-store.contract.ts';
 export { describeCIContract, type CIFixture } from './ci.contract.ts';
 export { describeTrackerContract, type TrackerFixture } from './tracker.contract.ts';
+export { describeKnowledgeSourceContract, type KnowledgeSourceFixture } from './knowledge-source.contract.ts';

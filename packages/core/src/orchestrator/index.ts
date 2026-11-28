@@ -17,7 +17,28 @@ export { EventSpecStore } from './spec-store.ts';
 export { combine, evidenceMarkdown, orderedCommands, parseReview, reworkFeedback, runChecks, waitForCi, type CiWaitOptions } from './verify.ts';
 export { WorkItemRepository, SNAPSHOT_EVERY } from './work-item-repository.ts';
 export { RunLog, type RunLogEntry } from './run-log.ts';
-export { buildContextPack, DEFAULT_CONTEXT_BUDGET_BYTES, sha256, type ContextPack } from './context-pack.ts';
+export { DEFAULT_CONTEXT_BUDGET_BYTES, matchRules, sha256, type ContextFile } from './context-pack.ts';
+export {
+  effectiveVerify,
+  formatPacksLock,
+  mergeKnowledge,
+  packHash,
+  packLayer,
+  PACKS_LOCK,
+  parseFrontMatter,
+  parsePacksLock,
+  repoLayer,
+  sameSource,
+  selectKnowledge,
+  usesId,
+  withKnowledge,
+  type GivenKnowledge,
+  type Knowledge,
+  type KnowledgeItem,
+  type LayerContent,
+  type PackLockEntry,
+  type PacksLock,
+} from './knowledge.ts';
 export { formatLock, parseLock, parseSkill, skillHash, SKILL_NAME, SKILLS_DIR, SKILLS_LOCK, type SkillFile, type SkillLockEntry, type SkillManifest, type SkillsLock } from './skills.ts';
 export { agentCheckPrompt, implementerPrompt, reviewerPrompt } from './prompts.ts';
 export { advisoryReason, caseTask, CONTROLS, DRILL_DIR, drillCases, KNOWN_MISSES, parseKnownMisses, type DrillCase } from './drill.ts';

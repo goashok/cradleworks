@@ -3,10 +3,11 @@
 // until the change passes or needs a human, and applies the change gate.
 // Every decision lands in the work item's stream; every step lands in the run's stream.
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   AdapterError,
+  AGENT_ROLES,
   ZERO_USAGE,
   type AgentEvent,
   type AgentOutcome,
@@ -16,6 +17,8 @@ import {
   type FactoryStatus,
   type GateName,
   type ItemRef,
+  type KnowledgeRef,
+  type KnowledgeSource,
   type CI,
   type ExternalRef,
   type NetworkPolicy,
@@ -35,25 +38,50 @@ import { resolveAgent, type AgentCheckConfig, type ProjectConfig } from '../conf
 import type { WorkItemEvent } from '../domain/events.ts';
 import { newId, type IdKind } from '../domain/ids.ts';
 import { TERMINAL_WORK_ITEM_STATES, type AgentCheckResult, type CheckResult, type CiResult, type Evidence, type GateMode, type ReviewResult, type Station, type Task, type TaskState, type VerifyVerdict, type WorkItem, type WorkItemState } from '../domain/types.ts';
-import { buildContextPack, DEFAULT_CONTEXT_BUDGET_BYTES, matchRules, promptAdditionPath, RULES_DIR, withAddition, type ContextPack, type PackSkill } from './context-pack.ts';
-import { parseLock, parseSkill, skillHash, skillsOpened, skillsPrompt, SKILLS_DIR, SKILLS_LOCK, type GivenSkill, type SkillFile } from './skills.ts';
+import { DEFAULT_CONTEXT_BUDGET_BYTES, matchRules, promptAdditionPath } from './context-pack.ts';
+import {
+  citedRule,
+  effectiveVerify,
+  knowledgeOpened,
+  mergeKnowledge,
+  packHash,
+  packLayer,
+  parsePacksLock,
+  PACKS_LOCK,
+  READ_ONLY_SUBDIR,
+  repoLayer,
+  sameSource,
+  selectKnowledge,
+  SKILLS_SUBDIR,
+  usesId,
+  withKnowledge,
+  type GivenKnowledge,
+  type Knowledge,
+  type LayerContent,
+  type PacksLock,
+  type SkillItem,
+} from './knowledge.ts';
+import { parseLock, parseSkill, skillsOpened, SKILLS_DIR, SKILLS_LOCK, type SkillFile } from './skills.ts';
 
-/** Under the sandbox's reference folder, where a role's skills are copied. */
-const SKILLS_SUBDIR = 'skills';
-
-/** What #context hands an agent run: the pack, where to read rules, and the skills given. */
-interface GivenContext extends ContextPack {
+/** What #context hands an agent run: what it is given, where to read rules, and what to watch it open. */
+interface GivenContext {
+  given: GivenKnowledge;
+  knowledge: Knowledge;
+  /** The sandbox's reference folder, as the agent sees it. */
+  root: string;
   readPaths: string[];
-  given: GivenSkill[];
   /** On-demand skills, to record which the agent opened. */
   opened: { root: string; names: string[] };
+  tree: string[];
 }
 
-/** The role prompt, then the role's skills, then the team's addition. */
+/** The role prompt, then what packs add, then the skills, then the prompt additions. */
 function withContext(rolePrompt: string, ctx: GivenContext): string {
-  const skills = skillsPrompt(ctx.given);
-  return withAddition(skills ? `${rolePrompt}\n\n${skills}` : rolePrompt, ctx.addition);
+  return withKnowledge(rolePrompt, ctx.given, ctx.root);
 }
+
+/** A read-only repository larger than this is left out. */
+const READ_ONLY_REPO_MAX_BYTES = 200 * 1024 * 1024;
 import { agentCheckPrompt, implementerPrompt, reviewerPrompt } from './prompts.ts';
 import { advisoryReason } from './drill.ts';
 import {
@@ -125,6 +153,12 @@ export interface OrchestratorDeps {
   /** Per stack command in Verify. Default 20 minutes. */
   checkTimeoutSeconds?: number;
   ciWait?: CiWaitOptions;
+  /** Where knowledge packs and read-only repositories are fetched from; absent = none can be used. */
+  knowledge?: KnowledgeSource;
+  /** The org's own pack, read at its newest commit for every run, before the repository's packs. */
+  orgPack?: KnowledgeRef;
+  /** A read-only repository larger than this is left out. Default 200 MB. */
+  readOnlyRepoMaxBytes?: number;
 }
 
 export interface Project {
@@ -220,6 +254,9 @@ export class Orchestrator {
   readonly #slots = new Map<string, { free: number; waiting: Array<() => void> }>();
   readonly #statusShown = new Map<string, FactoryStatus>();
   readonly #announced = new Set<string>();
+  /** What each sandbox's runs may be given, read once per sandbox; and the read-only repos already in it. */
+  readonly #knowledgeCache = new Map<string, Promise<LoadedKnowledge>>();
+  readonly #reposIn = new Map<string, Set<string>>();
 
   constructor(deps: OrchestratorDeps) {
     this.#deps = deps;
@@ -376,7 +413,7 @@ export class Orchestrator {
       const startSha = (await this.#deps.sandbox.exec(sandbox, ['git', 'rev-parse', 'HEAD'])).stdout.trim();
 
       step = 'context';
-      const pack = await this.#context(project, sandbox, 'implementer', base, log);
+      const pack = await this.#context(project, sandbox, 'implementer', base, log, undefined, { uses: taskUses(task) });
       const contextFiles = pack.readPaths;
       const upstream = await this.#upstream(given, project, wi, task, sandbox, log);
 
@@ -410,7 +447,7 @@ export class Orchestrator {
         contextFiles,
         tools: { allow: [], deny: [] },
         limits,
-      }, { project, workItemId, taskId, skills: pack.opened });
+      }, { project, workItemId, taskId, skills: pack.opened, knowledge: pack });
       const outcome: AgentOutcome = done?.outcome ?? 'failed';
       const buildStop = done?.error;
       if (outcome !== 'succeeded' && buildStop && isBudgetStop(buildStop)) {
@@ -507,7 +544,7 @@ export class Orchestrator {
           head: branch,
           base,
           title: task.title,
-          body: prBody(task.description ?? '', done?.summary, workItemId, taskId, runId, pack.files.map((f) => f.path), fromTracker(wi) ? wi.source.url : undefined),
+          body: prBody(task.description ?? '', done?.summary, workItemId, taskId, runId, pack.given.files.map((f) => f.path), fromTracker(wi) ? wi.source.url : undefined),
           labels: [],
         });
         await log.write({ type: 'pr_opened', id: pr.id, url: pr.url });
@@ -613,8 +650,12 @@ export class Orchestrator {
       // CI runs on its own clock; wait for it while the checks and the review run here.
       const ciPromise = waitForCi(this.#deps.ci, project.repo, sha, { ...this.#deps.ciWait, signal: ciAbort.signal });
 
+      // The project's commands and agent checks, with its packs' after them.
+      step = 'context';
+      const judged = await this.#withPackChecks(project, sandbox, base, log);
+
       step = 'checks';
-      const checks = await runChecks(this.#deps.sandbox, sandbox, project.config, { timeoutSeconds: this.#deps.checkTimeoutSeconds ?? 1200 });
+      const checks = await runChecks(this.#deps.sandbox, sandbox, judged.config, { timeoutSeconds: this.#deps.checkTimeoutSeconds ?? 1200 });
       for (const c of checks) await log.write({ type: 'check_ran', ...c });
       let checksPassed = checks.every((c) => c.outcome === 'passed' || c.outcome === 'skipped');
 
@@ -653,9 +694,9 @@ export class Orchestrator {
         }
         review = reviewed.review;
 
-        if (project.config.verify.agentChecks?.length) {
+        if (judged.config.verify.agentChecks?.length) {
           step = 'agent checks';
-          const ran = await this.#runAgentChecks(project, log, runId, sandbox, base, reviewInput(task, checks, spec), { project, workItemId, taskId });
+          const ran = await this.#runAgentChecks(judged, log, runId, sandbox, base, reviewInput(task, checks, spec), { project, workItemId, taskId });
           cost += ran.cost;
           agentChecks = ran.results;
           if (ran.stop) {
@@ -909,7 +950,7 @@ export class Orchestrator {
       }
       draft = parsePlan(done.summary);
       followUps = parseFollowUps(done.summary);
-      problems = draft ? checkPlan(draft, spec.acceptanceCriteria.length, repos, followUps) : ['the answer had no JSON plan'];
+      problems = draft ? checkPlan(draft, spec.acceptanceCriteria.length, repos, followUps, done.offered) : ['the answer had no JSON plan'];
       await log.write({ type: 'plan_checked', attempt, problems });
       if (problems.length === 0) break;
     }
@@ -926,6 +967,7 @@ export class Orchestrator {
       size: t.size,
       description: `${t.description}\n\nCovers acceptance criteri${t.criteria.length > 1 ? 'a' : 'on'} ${t.criteria.join(', ')} of the spec.${t.independent ? `\n\nNeeds nothing from the tasks in other repositories: ${t.independent}` : ''}`,
       ...(t.repo && t.repo !== repos.main ? { repo: t.repo } : {}),
+      ...(t.uses?.length ? { uses: t.uses } : {}),
     }));
     await this.#emit(workItemId, [
       { type: 'tasks_planned', at: this.#clock(), tasks, ...(followUps.length ? { followUps: followUps.map(followUpText) } : {}) },
@@ -1203,7 +1245,10 @@ export class Orchestrator {
     charge: { project: Project; workItemId?: string; taskId?: string },
     check?: AgentCheckConfig,
   ): Promise<{ review: ReviewResult; lost?: string; stop?: undefined; cost: number; tree: string[] } | { review?: undefined; stop: string; cost: number; tree: string[] }> {
-    const pack = await this.#context(project, sandbox, 'reviewer', base, log, check);
+    const task = charge.workItemId && charge.taskId ? (await this.#mustLoad(charge.workItemId)).tasks.find((t) => t.id === charge.taskId) : undefined;
+    const names = await this.#deps.sandbox.exec(sandbox, ['git', 'diff', '--name-only', '--no-renames', `origin/${base}...HEAD`]);
+    const changedFiles = names.exitCode === 0 ? names.stdout.split('\n').filter(Boolean) : undefined;
+    const pack = await this.#context(project, sandbox, 'reviewer', base, log, check, { uses: task ? taskUses(task) : [], ...(changedFiles ? { changedFiles } : {}) });
     const contextFiles = pack.readPaths;
     const who = check ? `the ${check.name} check` : 'the reviewer';
     const limits = { maxWallSeconds: this.#deps.reviewWallSeconds ?? 900, maxSpendUsd: project.config.budgets.perTaskUsd * (check?.maxShare ?? 1) };
@@ -1222,7 +1267,7 @@ export class Orchestrator {
         contextFiles,
         tools: { allow: [], deny: ['Edit', 'Write', 'NotebookEdit', 'MultiEdit'] },
         limits,
-      }, { ...charge, skills: pack.opened });
+      }, { ...charge, skills: pack.opened, knowledge: pack });
       cost += done?.total.costUsd ?? 0;
       const lost = done?.outcome === 'failed' && !(done.error && isBudgetStop(done.error));
       const unreadable = done?.outcome === 'succeeded' && isUnreadableReview(parseReview(done.summary, profile.model));
@@ -1240,7 +1285,13 @@ export class Orchestrator {
       : isUnreadableReview(parsed)
         ? parsed.reasons[0]!.replace(/\.$/, '')
         : undefined;
-    const review: ReviewResult = parsed ?? { verdict: 'escalate', risk: 'high', reasons: [`The reviewer run ended ${done?.outcome ?? 'without a result'}${done?.error ? `: ${done.error}` : ''}.`], model: profile.model };
+    const found: ReviewResult = parsed ?? { verdict: 'escalate', risk: 'high', reasons: [`The reviewer run ended ${done?.outcome ?? 'without a result'}${done?.error ? `: ${done.error}` : ''}.`], model: profile.model };
+    // A cited rule, as the reviewer wrote it, becomes the rule's id, or is dropped when it names none.
+    const citations = found.citations?.map(({ rule, ...c }) => {
+      const id = rule ? citedRule(rule, pack.knowledge, pack.root) : undefined;
+      return id ? { ...c, rule: id } : c;
+    });
+    const review: ReviewResult = citations ? { ...found, citations } : found;
     if (!check) await log.write({ type: 'review_decided', ...review });
     return { review, cost, tree: pack.tree, ...(lost ? { lost } : {}) };
   }
@@ -1267,7 +1318,7 @@ export class Orchestrator {
       const profile: AgentProfile = { role: 'reviewer', agent: check.agent ?? reviewer.agent, model: check.model ?? reviewer.model };
       const r = await this.#runReviewer(project, log, runId, profile, sandbox, base, input, charge, check);
       cost += r.cost;
-      const advisory = advisoryReason(check, r.tree);
+      const advisory = advisoryReason(check, [...r.tree, ...(check.drill ?? [])]);
       const base_ = { name: check.name, skill: check.skill, blocking: check.blocks && !advisory, ...(advisory ? { advisoryReason: advisory } : {}), model: profile.model, costUsd: r.cost };
       let result: AgentCheckResult;
       if (!r.review) {
@@ -1281,7 +1332,7 @@ export class Orchestrator {
       } else if (r.lost) {
         result = { ...base_, verdict: 'escalate', risk: 'high', reasons: [], couldNotCheck: r.lost };
       } else {
-        result = { ...base_, verdict: r.review.verdict, risk: r.review.risk, reasons: r.review.reasons };
+        result = { ...base_, verdict: r.review.verdict, risk: r.review.risk, reasons: r.review.reasons, ...(r.review.citations ? { citations: r.review.citations } : {}) };
       }
       await log.write({ type: 'agent_check_decided', ...result });
       results.push(result);
@@ -1305,13 +1356,14 @@ export class Orchestrator {
    * change known to be wrong.
    */
   async reviewChange(project: Project, input: { title: string; description: string; patch: string; base?: string; check?: string }): Promise<ReviewChangeOutcome> {
-    const check = input.check ? project.config.verify.agentChecks?.find((c) => c.name === input.check) : undefined;
-    if (input.check && !check) return { runId: '', error: `no agent check "${input.check}" in verify.agent_checks`, cost: 0 };
+    // A check from a pack is found once its packs are loaded, in the sandbox below.
+    const own = input.check ? project.config.verify.agentChecks?.find((c) => c.name === input.check) : undefined;
+    if (input.check && !own && !this.#deps.knowledge) return { runId: '', error: `no agent check "${input.check}" in verify.agent_checks`, cost: 0 };
     const base = input.base ?? project.baseBranch ?? 'main';
     const runId = this.#id('run');
     const log = new RunLog(this.#deps.store, runId, this.#clock);
     const profile: AgentProfile = { role: 'reviewer', ...resolveAgent(project.config, 'reviewer') };
-    await log.write({ type: 'run_context', station: 'review', title: input.title, base, ...(check ? { check: check.name } : {}) });
+    await log.write({ type: 'run_context', station: 'review', title: input.title, base, ...(input.check ? { check: input.check } : {}) });
     const checkoutDir = join(this.#deps.workRoot, 'review', shortId(runId));
     let sandbox: SandboxHandle | undefined;
     let step = 'clone';
@@ -1333,8 +1385,11 @@ export class Orchestrator {
       await log.write({ type: 'changes_committed', sha });
       step = 'review';
       const input_ = reviewInput({ title: input.title, description: input.description }, []);
+      const judged = input.check && !own ? await this.#withPackChecks(project, sandbox, base, log) : project;
+      const check = input.check ? judged.config.verify.agentChecks?.find((c) => c.name === input.check) : undefined;
+      if (input.check && !check) throw new Error(`no agent check "${input.check}" in verify.agent_checks or the project's packs`);
       if (check) {
-        const ran = await this.#runAgentChecks(project, log, runId, sandbox, base, input_, { project }, check.name);
+        const ran = await this.#runAgentChecks(judged, log, runId, sandbox, base, input_, { project: judged }, check.name);
         const result = ran.results[0];
         if (!result) return { runId, error: `the ${check.name} check did not run`, cost: ran.cost };
         // A check that gave no verdict couldn't review: never a pass, never a send-back.
@@ -1359,7 +1414,7 @@ export class Orchestrator {
     runId: string,
     log: RunLog,
     opts: { role: AgentRole; station: Station; rolePrompt: (contextFiles: string[]) => string; input: string; agentRunId?: string },
-  ): Promise<{ ok: true; summary: string | undefined; cost: number } | { ok: false; error: string; cost: number }> {
+  ): Promise<{ ok: true; summary: string | undefined; cost: number; offered: string[] } | { ok: false; error: string; cost: number }> {
     const base = wi.baseBranch ?? project.baseBranch ?? 'main';
     const profile: AgentProfile = { role: opts.role, ...resolveAgent(project.config, opts.role) };
     const tag = `${opts.station}-${shortId(this.#id('run')).slice(4, 12)}`;
@@ -1379,10 +1434,11 @@ export class Orchestrator {
       step = 'agent';
       const limits = { maxWallSeconds: this.#deps.stationWallSeconds ?? 900, maxSpendUsd: project.config.budgets.perTaskUsd };
       await log.write({ type: 'agent_started', agent: profile.agent, model: profile.model, limits });
-      const done = await this.#runAgent(log, { runId: opts.agentRunId ?? runId, profile, sandbox, rolePrompt: withContext(opts.rolePrompt(contextFiles), pack), input: opts.input, contextFiles, tools: { allow: [], deny: READ_ONLY }, limits }, { project, workItemId: wi.id, skills: pack.opened });
+      const done = await this.#runAgent(log, { runId: opts.agentRunId ?? runId, profile, sandbox, rolePrompt: withContext(opts.rolePrompt(contextFiles), pack), input: opts.input, contextFiles, tools: { allow: [], deny: READ_ONLY }, limits }, { project, workItemId: wi.id, skills: pack.opened, knowledge: pack });
       const cost = done?.total.costUsd ?? 0;
       if (done?.outcome !== 'succeeded') return { ok: false, error: `the ${opts.role} agent run ${done?.outcome ?? 'ended without a result'}${done?.error ? `: ${done.error}` : ''}`, cost };
-      return { ok: true, summary: done.summary, cost };
+      const offered = pack.given.catalogue.length ? pack.knowledge.items.flatMap((i) => usesId(i) ?? []) : [];
+      return { ok: true, summary: done.summary, cost, offered };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       await log.write({ type: 'step_failed', step, error: message });
@@ -1435,11 +1491,11 @@ export class Orchestrator {
       const network = withHosts(project.config.network, this.#deps.runtime.requiredHosts(profile));
       sandbox = await this.#deps.sandbox.create({ taskId: `${shortId(task.id)}-tester-${tag}`, source: checkout, baseRef: base, branch: `factory/${shortId(task.id)}-tests-${tag}`, image: project.config.stack.image, network });
       await log.write({ type: 'sandbox_created', sandboxId: sandbox.id, branch: base, baseRef: base, network });
-      const pack = await this.#context(project, sandbox, 'tester', base, log);
+      const pack = await this.#context(project, sandbox, 'tester', base, log, undefined, { uses: taskUses(task) });
       const contextFiles = pack.readPaths;
       const limits = { maxWallSeconds: this.#deps.stationWallSeconds ?? 900, maxSpendUsd: project.config.budgets.perTaskUsd };
       await log.write({ type: 'agent_started', agent: profile.agent, model: profile.model, limits });
-      const done = await this.#runAgent(log, { runId: `${runId}-tester`, profile, sandbox, rolePrompt: withContext(testerPrompt(project.config, contextFiles), pack), input: testerInput(spec, task), contextFiles, tools: { allow: [], deny: [] }, limits }, { project, workItemId, taskId: task.id, skills: pack.opened });
+      const done = await this.#runAgent(log, { runId: `${runId}-tester`, profile, sandbox, rolePrompt: withContext(testerPrompt(project.config, contextFiles), pack), input: testerInput(spec, task), contextFiles, tools: { allow: [], deny: [] }, limits }, { project, workItemId, taskId: task.id, skills: pack.opened, knowledge: pack });
       const cost = done?.total.costUsd ?? 0;
       if (done?.outcome !== 'succeeded') {
         await log.write({ type: 'acceptance_tests', files: [], note: `the tester run ${done?.outcome ?? 'ended without a result'}` });
@@ -1481,7 +1537,7 @@ export class Orchestrator {
     const applied = await exec(['git', 'apply', '--whitespace=nowarn', '-'], tests.patch);
     if (applied.exitCode !== 0) return { verdict: 'upheld', reasons: [`The acceptance tests no longer apply to the branch, so they could not be reviewed: ${(applied.stderr || applied.stdout).trim().slice(0, 300)}`] };
     const profile: AgentProfile = { role: 'tester', ...resolveAgent(project.config, 'tester') };
-    const pack = await this.#context(project, sandbox, 'tester', base, log);
+    const pack = await this.#context(project, sandbox, 'tester', base, log, undefined, { uses: taskUses(task) });
     const contextFiles = pack.readPaths;
     const limits = { maxWallSeconds: this.#deps.stationWallSeconds ?? 900, maxSpendUsd: project.config.budgets.perTaskUsd };
     await log.write({ type: 'agent_started', agent: profile.agent, model: profile.model, limits });
@@ -1494,7 +1550,7 @@ export class Orchestrator {
       contextFiles,
       tools: { allow: [], deny: [] },
       limits,
-    }, { project, workItemId, taskId: task.id, skills: pack.opened });
+    }, { project, workItemId, taskId: task.id, skills: pack.opened, knowledge: pack });
     const verdict = done?.outcome === 'succeeded' ? parseTestReview(done.summary) : undefined;
     let result: { verdict: 'revised' | 'upheld'; reasons: string[]; tests?: { files: string[]; patch: string } };
     if (!verdict) {
@@ -1742,16 +1798,161 @@ export class Orchestrator {
   }
 
   /**
-   * Every agent run goes through here: it gets only what's left under the caps that apply,
-   * and what it cost is recorded against the task (or work item) and the requester. With
-   * nothing left it doesn't start, and reports a `budget: …` error instead.
+   * Everything this project's agents may be given, from the base branch: the repository's own
+   * rules, prompt additions, skills and checks, the packs its packs.lock pins, and the org's pack.
+   * Read once per sandbox; a problem that would give agents the wrong knowledge (two layers
+   * defining one name, a pack that doesn't match its lock) stops the run.
    */
+  #knowledge(project: Project, sandbox: SandboxHandle, base: string, log: RunLog): Promise<LoadedKnowledge> {
+    const key = `${sandbox.id}\0${project.config.project}\0${base}`;
+    let found = this.#knowledgeCache.get(key);
+    if (!found) {
+      found = this.#loadKnowledge(project, sandbox, base, log);
+      this.#knowledgeCache.set(key, found);
+      found.catch(() => this.#knowledgeCache.delete(key));
+      while (this.#knowledgeCache.size > 64) this.#knowledgeCache.delete(this.#knowledgeCache.keys().next().value!);
+    }
+    return found;
+  }
+
+  async #loadKnowledge(project: Project, sandbox: SandboxHandle, base: string, log: RunLog): Promise<LoadedKnowledge> {
+    const ref = `origin/${base}`;
+    const config = project.config;
+    const git = (args: string[]) => this.#deps.sandbox.exec(sandbox, ['git', ...args]);
+    const listed = await git(['ls-tree', '-r', '-z', '--name-only', ref]);
+    if (listed.exitCode !== 0) throw new Error(`could not read the rule files on ${ref}: ${(listed.stderr || listed.stdout).trim()}`);
+    const tree = listed.stdout.split('\0').filter(Boolean);
+    const show = async (path: string) => {
+      const r = await git(['show', `${ref}:${path}`]);
+      return r.exitCode === 0 ? r.stdout : undefined;
+    };
+
+    const rules: Array<{ path: string; content: string }> = [];
+    for (const path of matchRules(tree, config.context.rules)) {
+      const content = await show(path);
+      if (content !== undefined) rules.push({ path, content });
+    }
+    const prompts: Array<{ role: AgentRole; path: string; text: string }> = [];
+    for (const role of AGENT_ROLES) {
+      const path = promptAdditionPath(role);
+      if (!tree.includes(path)) continue;
+      const text = await show(path);
+      if (text?.trim()) prompts.push({ role, path, text });
+    }
+
+    // The skills each role's config names, in its order (always-on first), and the checks' skills.
+    const named = new Map<string, { roles: AgentRole[]; alwaysFor: AgentRole[]; orderFor: Partial<Record<AgentRole, number>> }>();
+    const note = (name: string) => {
+      if (!named.has(name)) named.set(name, { roles: [], alwaysFor: [], orderFor: {} });
+      return named.get(name)!;
+    };
+    for (const role of AGENT_ROLES) {
+      const rc = config.runtime.roles[role] ?? {};
+      const always = rc.alwaysSkills ?? [];
+      [...always, ...(rc.skills ?? []).filter((n) => !always.includes(n))].forEach((name, i) => {
+        const s = note(name);
+        s.roles.push(role);
+        if (always.includes(name)) s.alwaysFor.push(role);
+        s.orderFor[role] = i;
+      });
+    }
+    for (const c of config.verify.agentChecks ?? []) note(c.skill);
+    const skillsLock = named.size ? parseLock(await show(SKILLS_LOCK)) : {};
+    const skills: Parameters<typeof repoLayer>[0]['skills'] = [];
+    const notInRepo: string[] = [];
+    for (const [name, s] of named) {
+      const prefix = `${SKILLS_DIR}/${name}/`;
+      const files: SkillFile[] = [];
+      for (const path of tree.filter((p) => p.startsWith(prefix))) {
+        const content = await show(path);
+        if (content !== undefined) files.push({ path: path.slice(prefix.length), content });
+      }
+      if (!parseSkill(files.find((f) => f.path === 'SKILL.md')?.content ?? '')) {
+        notInRepo.push(name);
+        continue;
+      }
+      skills.push({ name, files, ...(skillsLock[name] ? { lockHash: skillsLock[name].hash } : {}), ...s });
+    }
+
+    // The org's pack, then the packs the repository's packs.lock pins, most general first.
+    const layers: LayerContent[] = [];
+    if (this.#deps.orgPack) layers.push(...(await this.#orgLayers(this.#deps.orgPack)));
+    const subscriptions = config.context.packs ?? [];
+    const lock = parsePacksLock(await show(PACKS_LOCK));
+    if (subscriptions.length) {
+      const source = this.#deps.knowledge;
+      if (!source) throw new Error('this project subscribes to knowledge packs, but this factory has no way to fetch them');
+      if (!lock) throw new Error(`${PACKS_LOCK} is missing or unreadable on ${ref}: run \`factory packs update\` and merge the result`);
+      const roots = new Map<string, string[]>();
+      for (const sub of subscriptions) {
+        const entry = lock.packs.find((p) => !p.via && sameSource(p, sub));
+        if (!entry) throw new Error(`the pack ${refText(sub)} is not in ${PACKS_LOCK} on ${ref}: run \`factory packs update\` and merge the result`);
+        roots.set(entry.name, sub.appliesTo ?? []);
+      }
+      const rootOf = (name: string): string => {
+        const e = lock.packs.find((p) => p.name === name);
+        return e?.via && e.via !== name ? rootOf(e.via) : name;
+      };
+      for (const entry of lock.packs) {
+        const root = rootOf(entry.name);
+        if (!roots.has(root)) continue;
+        const pack = await source.loadPack(entry, entry.commit);
+        if (packHash(pack.files) !== entry.hash) throw new Error(`the pack "${entry.name}" at ${entry.commit.slice(0, 12)} doesn't match ${PACKS_LOCK}: run \`factory packs update\` and merge the result`);
+        layers.push(packLayer(pack, { layer: 'pack', pack: entry.name, commit: entry.commit }, roots.get(root)));
+      }
+    }
+    layers.push(
+      repoLayer({ rules, prompts, skills, checks: config.verify.agentChecks ?? [], tree, readOnlyRepos: config.context.readOnlyRepos ?? [] }),
+    );
+    const knowledge = mergeKnowledge(layers, config.context.overrides ?? [], Object.keys(config.stack.commands).filter((k) => config.stack.commands[k]));
+
+    // A role's config may name a skill that comes from a pack: it gets it as the config says.
+    const missing = new Map<string, AgentRole[]>();
+    for (const name of notInRepo) {
+      const s = named.get(name)!;
+      const item = knowledge.items.find((i): i is SkillItem => i.kind === 'skill' && i.name === name);
+      if (!item) {
+        missing.set(name, s.roles);
+        continue;
+      }
+      if (item.roles) item.roles = [...new Set([...item.roles, ...s.roles])];
+      item.alwaysFor = [...new Set([...item.alwaysFor, ...s.alwaysFor])];
+    }
+
+    const fromPacks = knowledge.layers.filter((l) => l.origin.layer !== 'repo');
+    if (fromPacks.length || knowledge.overridden.length || knowledge.warnings.length || knowledge.errors.length) {
+      await log.write({
+        type: 'knowledge_loaded',
+        base: ref,
+        layers: fromPacks.map((l) => ({ layer: l.origin.layer, pack: l.origin.pack ?? '', commit: l.origin.commit ?? '', ...(l.problems.length ? { problems: l.problems } : {}) })),
+        ...(knowledge.overridden.length ? { overridden: knowledge.overridden } : {}),
+        ...(knowledge.warnings.length ? { warnings: knowledge.warnings } : {}),
+        ...(knowledge.errors.length ? { errors: knowledge.errors } : {}),
+      });
+    }
+    if (knowledge.errors.length) throw new Error(`the team's knowledge doesn't combine: ${knowledge.errors.join('; ')}`);
+    return { knowledge, tree, missing, ...(lock ? { lock } : {}) };
+  }
+
+  /** The org's pack and the packs it extends, each at its newest commit. */
+  async #orgLayers(org: KnowledgeRef, depth = 0, seen = new Set<string>()): Promise<LayerContent[]> {
+    const source = this.#deps.knowledge;
+    if (!source) throw new Error('this factory has an org pack but no way to fetch it');
+    if (depth > 8) throw new Error(`the org pack's \`extends\` goes more than 8 packs deep`);
+    const commit = await source.resolve(org);
+    const pack = await source.loadPack(org, commit);
+    if (seen.has(pack.manifest.name)) return [];
+    seen.add(pack.manifest.name);
+    const parents: LayerContent[] = [];
+    for (const parent of pack.manifest.extends) parents.push(...(await this.#orgLayers(parent, depth + 1, seen)));
+    return [...parents, packLayer(pack, { layer: 'org', pack: pack.manifest.name, commit })];
+  }
+
   /**
-   * What an agent in `role` is given: the project rules, and the team's prompt addition for the
-   * role, both as they are on the base branch, never on the branch under work, so a change can't
-   * rewrite the rules or instructions of the agents that build or judge it. Rules are copied into
-   * the sandbox's reference folder, outside the checkout, and the agent is pointed there. Logged
-   * with a hash per file.
+   * What one agent run is given: the part of the project's knowledge for its role and task,
+   * copied into the sandbox's reference folder (read-only to the agent) and logged with hashes.
+   * `uses` is what the plan chose for the task (and what a reviewer cited); `changedFiles`, when
+   * known, decides which pack rules a reviewer reads first.
    */
   async #context(
     project: Project,
@@ -1761,73 +1962,89 @@ export class Orchestrator {
     log: RunLog,
     /** For an agent check: only its skill, whole, and none of the role's own skills or addition. */
     check?: AgentCheckConfig,
-  ): Promise<GivenContext & { tree: string[] }> {
-    const ref = `origin/${base}`;
-    const git = (args: string[]) => this.#deps.sandbox.exec(sandbox, ['git', ...args]);
-    const tree = await git(['ls-tree', '-r', '-z', '--name-only', ref]);
-    if (tree.exitCode !== 0) throw new Error(`could not read the rule files on ${ref}: ${(tree.stderr || tree.stdout).trim()}`);
-    const rules: Array<{ path: string; content: string }> = [];
-    for (const path of matchRules(tree.stdout.split('\0').filter(Boolean), project.config.context.rules)) {
-      const shown = await git(['show', `${ref}:${path}`]);
-      if (shown.exitCode === 0) rules.push({ path, content: shown.stdout });
-    }
-    const additionPath = promptAdditionPath(role);
-    const shown = await git(['show', `${ref}:${additionPath}`]);
-    const addition = !check && shown.exitCode === 0 && shown.stdout.trim() ? { path: additionPath, text: shown.stdout } : undefined;
-
-    // The role's skills, from the base branch's .factory/skills/, checked against the lock.
-    const roleConfig = check ? { alwaysSkills: [check.skill] } : (project.config.runtime.roles[role] ?? {});
-    const wanted: Array<{ name: string; load: 'on-demand' | 'always' }> = [
-      ...(roleConfig.alwaysSkills ?? []).map((name) => ({ name, load: 'always' as const })),
-      ...(roleConfig.skills ?? []).filter((n) => !(roleConfig.alwaysSkills ?? []).includes(n)).map((name) => ({ name, load: 'on-demand' as const })),
-    ];
-    const entries = tree.stdout.split('\0').filter(Boolean);
-    const lockFile = wanted.length ? await git(['show', `${ref}:${SKILLS_LOCK}`]) : undefined;
-    const lock = parseLock(lockFile?.exitCode === 0 ? lockFile.stdout : undefined);
-    const skillsRoot = `${sandbox.contextSandboxPath}/${SKILLS_SUBDIR}`;
-    const loaded: Array<{ files: SkillFile[]; given: GivenSkill; pack: PackSkill }> = [];
-    const missing: string[] = [];
-    for (const { name, load } of wanted) {
-      const prefix = `${SKILLS_DIR}/${name}/`;
-      const files: SkillFile[] = [];
-      for (const path of entries.filter((p) => p.startsWith(prefix))) {
-        const file = await git(['show', `${ref}:${path}`]);
-        if (file.exitCode === 0) files.push({ path: path.slice(prefix.length), content: file.stdout });
-      }
-      const manifest = parseSkill(files.find((f) => f.path === 'SKILL.md')?.content ?? '');
-      if (!manifest) {
-        missing.push(name);
-        continue;
-      }
-      const hash = skillHash(files);
-      const locked = lock[name];
-      const given: GivenSkill = { name, description: manifest.description, load, readAt: `${skillsRoot}/${name}`, body: manifest.body };
-      const promptBytes = Buffer.byteLength(skillsPrompt([given]));
-      loaded.push({ files, given, pack: { name, load, hash, lock: !locked ? 'unlocked' : locked.hash === hash ? 'ok' : 'mismatch', promptBytes } });
-    }
-
-    const pack = buildContextPack(rules, this.#deps.contextBudgetBytes ?? DEFAULT_CONTEXT_BUDGET_BYTES, addition, loaded.map((l) => l.pack));
-    for (const rule of pack.rules) {
-      const target = join(sandbox.contextPath, RULES_DIR, rule.path);
+    selection: { uses?: string[]; changedFiles?: string[] } = {},
+  ): Promise<GivenContext> {
+    const { knowledge, tree, missing, lock } = await this.#knowledge(project, sandbox, base, log);
+    const root = sandbox.contextSandboxPath;
+    const given = selectKnowledge(knowledge, { role, ...(check ? { check } : {}), ...selection }, root, this.#deps.contextBudgetBytes ?? DEFAULT_CONTEXT_BUDGET_BYTES);
+    for (const rule of [...given.rules, ...given.ruleIndex]) {
+      const target = join(sandbox.contextPath, rule.path);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, rule.content);
     }
-    const given = loaded.filter((l) => pack.skills.includes(l.given.name));
-    for (const { files, given: skill } of given) {
-      for (const file of files) {
-        const target = join(sandbox.contextPath, SKILLS_SUBDIR, skill.name, file.path);
+    for (const { item } of given.skills) {
+      for (const file of item.files) {
+        const target = join(sandbox.contextPath, SKILLS_SUBDIR, item.name, file.path);
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, file.content);
       }
     }
-    await log.write({ type: 'context_pack_built', role, ...(check ? { check: check.name } : {}), base: ref, files: pack.files, dropped: pack.dropped, budgetBytes: pack.budgetBytes, ...(missing.length ? { skillsMissing: missing } : {}) });
+    given.repos = await this.#readOnlyRepos(given.repos, lock, sandbox, log);
+    const skillsMissing = check ? (given.skills.length ? [] : [check.skill]) : [...missing].filter(([, roles]) => roles.includes(role)).map(([name]) => name);
+    await log.write({ type: 'context_pack_built', role, ...(check ? { check: check.name } : {}), base: `origin/${base}`, files: given.files, dropped: given.dropped, budgetBytes: given.budgetBytes, ...(skillsMissing.length ? { skillsMissing } : {}) });
     return {
-      ...pack,
-      tree: entries,
-      readPaths: pack.rules.map((r) => `${sandbox.contextSandboxPath}/${RULES_DIR}/${r.path}`),
-      given: given.map((g) => g.given),
-      opened: { root: skillsRoot, names: given.filter((g) => g.given.load === 'on-demand').map((g) => g.given.name) },
+      given,
+      knowledge,
+      root,
+      tree,
+      readPaths: given.rules.map((r) => `${root}/${r.path}`),
+      opened: { root: `${root}/${SKILLS_SUBDIR}`, names: given.skills.filter((s) => s.load === 'on-demand').map((s) => s.item.name) },
     };
+  }
+
+  /** The project as Verify judges it: its own commands and agent checks, then its packs'. */
+  async #withPackChecks(project: Project, sandbox: SandboxHandle, base: string, log: RunLog): Promise<Project> {
+    const { knowledge } = await this.#knowledge(project, sandbox, base, log);
+    const extra = effectiveVerify(knowledge);
+    const packCommands = extra.commands.filter(([name]) => project.config.stack.commands[name] === undefined);
+    const own = project.config.verify.agentChecks ?? [];
+    const packChecks = extra.checks.filter((c) => c.origin.layer !== 'repo').map(({ origin: _origin, ...c }) => c);
+    if (!packCommands.length && !packChecks.length) return project;
+    return {
+      ...project,
+      config: {
+        ...project.config,
+        stack: { ...project.config.stack, commands: { ...project.config.stack.commands, ...Object.fromEntries(packCommands) } },
+        verify: { ...project.config.verify, agentChecks: [...own, ...packChecks] },
+      },
+    };
+  }
+
+  /** Copies the read-only repositories a run is offered into the sandbox, once each; returns the ones that made it. */
+  async #readOnlyRepos(repos: GivenKnowledge['repos'], lock: PacksLock | undefined, sandbox: SandboxHandle, log: RunLog): Promise<GivenKnowledge['repos']> {
+    if (!repos.length) return repos;
+    const done = this.#reposIn.get(sandbox.id) ?? new Set<string>();
+    this.#reposIn.set(sandbox.id, done);
+    while (this.#reposIn.size > 64) this.#reposIn.delete(this.#reposIn.keys().next().value!);
+    const kept: GivenKnowledge['repos'] = [];
+    const max = this.#deps.readOnlyRepoMaxBytes ?? READ_ONLY_REPO_MAX_BYTES;
+    for (const r of repos) {
+      if (done.has(r.item.name)) {
+        kept.push(r);
+        continue;
+      }
+      const into = join(sandbox.contextPath, READ_ONLY_SUBDIR, r.item.name);
+      try {
+        const source = this.#deps.knowledge;
+        if (!source) throw new Error('this factory has no way to fetch it');
+        const pinned = lock?.readOnlyRepos[r.item.name];
+        const commit = pinned && sameSource(pinned, r.item.ref) ? pinned.commit : await source.resolve(r.item.ref);
+        rmSync(into, { recursive: true, force: true });
+        mkdirSync(dirname(into), { recursive: true });
+        await source.materialize(r.item.ref, commit, into);
+        const bytes = folderBytes(into, max);
+        if (bytes > max) {
+          rmSync(into, { recursive: true, force: true });
+          throw new Error(`it is larger than ${Math.round(max / 1024 / 1024)} MB`);
+        }
+        await log.write({ type: 'read_only_repo_given', name: r.item.name, source: r.item.ref.source, commit, bytes });
+        done.add(r.item.name);
+        kept.push(r);
+      } catch (error) {
+        await log.write({ type: 'read_only_repo_missing', name: r.item.name, source: r.item.ref.source, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return kept;
   }
 
   /**
@@ -1882,10 +2099,15 @@ export class Orchestrator {
     ].join('\n');
   }
 
+  /**
+   * Every agent run goes through here: it gets only what's left under the caps that apply,
+   * and what it cost is recorded against the task (or work item) and the requester. With
+   * nothing left it doesn't start, and reports a `budget: …` error instead.
+   */
   async #runAgent(
     log: RunLog,
     request: Parameters<AgentRuntime['start']>[0],
-    charge: { project: Project; workItemId?: string; taskId?: string; skills?: { root: string; names: string[] } },
+    charge: { project: Project; workItemId?: string; taskId?: string; skills?: { root: string; names: string[] }; knowledge?: GivenContext },
   ): Promise<Extract<AgentEvent, { type: 'done' }> | undefined> {
     // A run for no work item (a review by hand) is held to its own limit and charged to no one.
     const wi = charge.workItemId ? await this.#mustLoad(charge.workItemId) : undefined;
@@ -1911,6 +2133,11 @@ export class Orchestrator {
     }
     // Which on-demand skills the agent read, so a team can see one that is never used.
     if (charge.skills?.names.length) await log.write({ type: 'skills_opened', offered: charge.skills.names, opened: skillsOpened(toolInputs, charge.skills.root, charge.skills.names) });
+    // Which pack rules and read-only repositories it read, so a rule broken but never opened shows.
+    if (charge.knowledge) {
+      const seen = knowledgeOpened(toolInputs, charge.knowledge.root, charge.knowledge.given);
+      if (seen.offered.length) await log.write({ type: 'context_opened', ...seen });
+    }
     if (wi) await this.#emit(wi.id, [
       {
         type: 'agent_cost_recorded',
@@ -2200,4 +2427,35 @@ async function runAcceptance(sandboxes: Sandbox, sandbox: SandboxHandle, tests: 
 function tail(text: string): string {
   const lines = text.trimEnd().split('\n').slice(-60).join('\n');
   return lines.length > 6000 ? lines.slice(-6000) : lines;
+}
+
+interface LoadedKnowledge {
+  knowledge: Knowledge;
+  tree: string[];
+  /** Skills a role's config names that exist nowhere, with the roles that name them. */
+  missing: Map<string, AgentRole[]>;
+  lock?: PacksLock;
+}
+
+const refText = (r: KnowledgeRef) => `${r.source}${r.path ? ` (${r.path})` : ''}${r.ref ? ` at ${r.ref}` : ''}`;
+
+/** The size of a folder's files, counting no further than `stopAt`. */
+function folderBytes(dir: string, stopAt: number): number {
+  let total = 0;
+  const walk = (d: string) => {
+    for (const entry of readdirSync(d, { withFileTypes: true })) {
+      if (total > stopAt) return;
+      const path = join(d, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile()) total += statSync(path).size;
+    }
+  };
+  walk(dir);
+  return total;
+}
+
+/** What the plan chose for a task, and on a rework the rules the reviewer or a check cited. */
+function taskUses(task: Task): string[] {
+  const cited = [...(task.evidence?.review?.citations ?? []), ...(task.evidence?.agentChecks ?? []).flatMap((c) => c.citations ?? [])].flatMap((c) => (c.rule ? [c.rule] : []));
+  return [...new Set([...(task.uses ?? []), ...cited])];
 }

@@ -14,5 +14,6 @@ export { parseAllowEntry } from './sandbox.ts';
 export type * from './notifier.ts';
 export type * from './state-store.ts';
 export type * from './spec-store.ts';
+export type * from './knowledge.ts';
 
 export const INTERFACES_VERSION = '0.3.0';
