@@ -7,12 +7,12 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { ConfigError, DENIED_COMMANDS, KNOWN_CI_PATHS, KNOWN_SECRET_PATTERNS, loadProjectConfig } from '@cradleworks/config';
 import { Orchestrator, WorkItemRepository, type Evidence, type Progress, type Project, type Task, type TaskOutcome, type WorkItem, type WorkProgress } from '@cradleworks/core';
-import { AGENT_ROLES, type AgentRuntime, type CI, type KnowledgeRef, type StateStore, type Tracker } from '@cradleworks/interfaces';
+import { AGENT_ROLES, type AgentRole, type AgentRuntime, type CI, type KnowledgeRef, type StateStore, type Tracker } from '@cradleworks/interfaces';
 import { findDocker } from '@cradleworks/adapter-local';
 import { openStore } from './store.ts';
 import { checkImage } from './image-check.ts';
 import { recoverOpenWork, runPass, type PassEvent } from '@cradleworks/runner';
-import { formatLog } from './log.ts';
+import { formatEvent, formatLog } from './log.ts';
 import { checkRequirements, checkSkills, skillsCommand, type RequirementRunner } from './skills.ts';
 import { checkPacks, GitKnowledgeSource, packDrill, packsCommand } from './packs.ts';
 import { checkDrill, runDrill } from './drill.ts';
@@ -86,6 +86,8 @@ export async function run(argv: string[], io: CliEnv): Promise<number> {
         return docs(rest, io);
       case 'config':
         return configCommand(rest, io);
+      case 'context':
+        return await contextCommand(rest, io);
       case 'skills': {
         const root = findProjectRoot(io.cwd);
         if (!root) throw new UsageError(`no .factory/factory.yaml in ${io.cwd} or any folder above it`);
@@ -171,6 +173,9 @@ const USAGE = `Usage:
   factory validate [<dir>] [--json] Check a project's .factory/ setup without running anything
   factory docs [<topic> [<section>]] [--search <words>]
                                     The guides and reference for this version, at the terminal
+  factory context <role> [--task <id>] [--files <path>...] [--prompt] [--json]
+                                    What an agent in that role would be given from the base
+                                    branch: rules, skills, packs and the budget; runs no agent
   factory config explain [<key>]    What a factory.yaml key means: type, default, this repo's
                                     value, and where it's documented
   factory skills list | add <git-url|folder> [--path <dir>] [--ref <ref>] [--name <n>] | update <name> [--ref <ref>] | lock <name>
@@ -803,6 +808,39 @@ async function sync(args: string[], io: CliEnv): Promise<number> {
 async function continueTask(ctx: ProjectContext, io: CliEnv, workItemId: string, taskId: string): Promise<number> {
   const outcome = await ctx.orchestrator.runTask(ctx.project, workItemId, taskId, (p) => printProgress(io, p));
   return printOutcome(io, taskId, workItemId, outcome);
+}
+
+/** `factory context <role>`: what an agent in that role would be given, without running one. */
+async function contextCommand(args: string[], io: CliEnv): Promise<number> {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { task: { type: 'string' }, base: { type: 'string' }, files: { type: 'string', multiple: true }, prompt: { type: 'boolean' }, json: { type: 'boolean' } } });
+  const [role] = positionals;
+  if (!role || positionals.length > 1 || !(AGENT_ROLES as readonly string[]).includes(role)) throw new UsageError(`context takes one role: ${AGENT_ROLES.join(', ')}`);
+  const ctx = await openProject(io);
+  try {
+    const target = values.task ? await findTarget(ctx.repository, ctx.store, values.task) : undefined;
+    if (target && !target.task) throw new UsageError(`work item ${target.wi.id} has ${target.wi.tasks.length} tasks; name one: ${target.wi.tasks.map((t) => t.id).join(', ')}`);
+    const preview = await ctx.orchestrator.previewContext(ctx.project, {
+      role: role as AgentRole,
+      ...(values.base ? { base: values.base } : {}),
+      ...(target?.task ? { workItemId: target.wi.id, taskId: target.task.id } : {}),
+      ...(values.files?.length ? { changedFiles: values.files } : {}),
+    });
+    if (values.json) {
+      io.stdout(`${JSON.stringify(preview)}\n`);
+      return 0;
+    }
+    const lines = preview.events.flatMap((e) => (e.type === 'context_pack_built' ? [] : [formatEvent({ type: e.type, payload: e.payload, at: '' } as never)?.trim()])).filter(Boolean);
+    for (const l of lines) io.stdout(`${l}\n`);
+    if (preview.uses.length) io.stdout(`Chosen for ${target!.task!.id}: ${preview.uses.join(', ')}\n`);
+    const used = preview.files.reduce((a, f) => a + (f.listed ? 0 : f.bytes), 0);
+    io.stdout(`The ${role} gets ${preview.files.length} item(s), ${Math.round(used / 1024)} KB of the ${Math.round(preview.budgetBytes / 1024)} KB budget:\n`);
+    for (const f of preview.files) io.stdout(`  ${f.kind.padEnd(7)} ${f.path}${f.listed === 'index' ? '  (listed, read when needed)' : ''}${(f as { load?: string }).load ? `  (${(f as { load?: string }).load})` : ''}${f.origin ? `  from ${f.origin}` : ''}\n`);
+    for (const d of preview.dropped) io.stdout(`  left out, over the budget: ${d}\n`);
+    if (values.prompt && preview.prompt) io.stdout(`\n--- what it adds to the ${role}'s instructions ---\n${preview.prompt}\n--- end ---\n`);
+    return 0;
+  } finally {
+    await ctx.close();
+  }
 }
 
 async function withTask(

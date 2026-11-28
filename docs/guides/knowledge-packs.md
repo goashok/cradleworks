@@ -172,6 +172,9 @@ review changes to it as carefully as changes to the factory itself.
   clashes between layers, overrides that match nothing, scopes that match no file in the
   repository, commands a pack needs in the image, a blocking check with no drill cases, and a
   repository listed in both `read_only_repos` and `related_repos`.
+- `factory context <role>` shows what that role would be given, before any run:
+  `factory context implementer --task <id> --prompt` for a planned task, or
+  `factory context reviewer --files <path>` for a change touching that file.
 - The run log (`factory log`) and the run page in `factory console` show which packs were loaded
   at which commits, every rule and skill given with where it came from, which listed rules and
   repositories the agent opened, and what was left out.

@@ -30,6 +30,7 @@ factory docs [<topic> [<section>]] [--sections] [--search <words>]
 factory config explain [<key>...]
 factory config get <key>
 factory skills list | add <git-url|folder> [--path <dir>] [--ref <ref>] [--name <name>] | update <name> [--ref <ref>] | lock <name>
+factory context <role> [--task <id>] [--files <path>...] [--base <branch>] [--prompt] [--json]
 factory packs list | add <git-url|folder> [--path <dir>] [--ref <ref>] [--applies-to <glob>] | update [<name>...] [--ref <ref>] | remove <name>
 factory log <run-id|work-item-id> [--full] [--json]
 factory help
@@ -289,6 +290,22 @@ are kept in `$CRADLEWORKS_HOME/packs/`. Nothing is committed. See
 | `remove <name>` | Drops a subscribed pack from `factory.yaml` and its entries from the lock |
 
 Exit status: 0 done, 2 refused (bad source, a pack with problems, two versions of one pack needed).
+
+## `factory context <role>`
+
+Shows what an agent in that role (`specifier`, `planner`, `implementer`, `tester` or `reviewer`)
+would be given from the base branch, the way a run loads it: the packs and their commits, each
+rule, skill, prompt addition, summary and read-only repository with where it came from, what is
+only listed for the agent to open, and what the budget left out. It runs no agent and costs
+nothing; it does fetch the packs and start a sandbox.
+
+| Flag | Does |
+| --- | --- |
+| `--task <id>` | As for that task: what its plan chose (`uses`) and any rule a review cited are given in full |
+| `--files <path>` | As if the change touched these files (repeatable): the rules that cover them are given in full, as the reviewer gets them |
+| `--base <branch>` | Another base branch |
+| `--prompt` | Also prints the text the team's knowledge adds to the role's instructions |
+| `--json` | All of it as JSON |
 
 The organization's pack is set with `CRADLEWORKS_ORG_PACK` (`<git-url | folder>[#<folder>][@<ref>]`)
 on the machine that runs the factory; it isn't pinned.

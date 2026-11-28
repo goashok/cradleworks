@@ -38,7 +38,7 @@ import { resolveAgent, type AgentCheckConfig, type ProjectConfig } from '../conf
 import type { WorkItemEvent } from '../domain/events.ts';
 import { newId, type IdKind } from '../domain/ids.ts';
 import { TERMINAL_WORK_ITEM_STATES, type AgentCheckResult, type CheckResult, type CiResult, type Evidence, type GateMode, type ReviewResult, type Station, type Task, type TaskState, type VerifyVerdict, type WorkItem, type WorkItemState } from '../domain/types.ts';
-import { DEFAULT_CONTEXT_BUDGET_BYTES, matchRules, promptAdditionPath } from './context-pack.ts';
+import { DEFAULT_CONTEXT_BUDGET_BYTES, matchRules, promptAdditionPath, type ContextFile } from './context-pack.ts';
 import {
   citedRule,
   effectiveVerify,
@@ -198,6 +198,17 @@ export interface ReviewChangeOutcome {
   stop?: string;
   error?: string;
   cost: number;
+}
+
+/** What `previewContext` found: what one role would be given, and the log lines a run would write. */
+export interface ContextPreview {
+  files: ContextFile[];
+  dropped: string[];
+  budgetBytes: number;
+  /** The part of the prompt the team's knowledge adds, after the role's own instructions. */
+  prompt: string;
+  uses: string[];
+  events: Array<{ type: string; payload: unknown }>;
 }
 
 export type VerifyOutcome = { verdict: VerifyVerdict; reason: string; runId: string; evidence?: Evidence };
@@ -1408,6 +1419,36 @@ export class Orchestrator {
       return { runId, error: `${step}: ${message}`, cost: 0 };
     } finally {
       if (sandbox) await this.#teardown(log, sandbox);
+      rmSync(checkoutDir, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * What `role` would be given on the base branch, for a task if one is named (its planned
+   * "uses" and the rules a review cited), without running an agent: a fresh checkout and sandbox,
+   * the same loading and budget as a run, nothing kept or logged in the store.
+   */
+  async previewContext(project: Project, opts: { role: AgentRole; base?: string; workItemId?: string; taskId?: string; changedFiles?: string[] }): Promise<ContextPreview> {
+    const wi = opts.workItemId ? await this.#mustLoad(opts.workItemId) : undefined;
+    const task = wi && opts.taskId ? wi.tasks.find((t) => t.id === opts.taskId) : undefined;
+    if (opts.taskId && !task) throw new Error(`no task ${opts.taskId} in ${opts.workItemId ?? 'that work item'}`);
+    const base = opts.base ?? wi?.baseBranch ?? project.baseBranch ?? 'main';
+    const events: Array<{ type: string; payload: unknown }> = [];
+    const memory = { append: async (_id: string, es: Array<{ type: string; payload: unknown }>) => void events.push(...es.map(({ type, payload }) => ({ type, payload }))) } as unknown as StateStore;
+    const runId = this.#id('run');
+    const log = new RunLog(memory, runId, this.#clock);
+    const checkoutDir = join(this.#deps.workRoot, 'preview', shortId(runId));
+    let sandbox: SandboxHandle | undefined;
+    try {
+      mkdirSync(checkoutDir, { recursive: true });
+      const checkout = await this.#deps.sourceControl.clone(project.repo, join(checkoutDir, 'source'), { ref: base });
+      const branch = `factory/${shortId(runId)}-preview`;
+      sandbox = await this.#deps.sandbox.create({ taskId: `${shortId(runId)}-preview`, source: checkout, baseRef: `origin/${base}`, branch, image: project.config.stack.image, network: { mode: 'none', allow: [] } });
+      const uses = task ? taskUses(task) : [];
+      const pack = await this.#context(project, sandbox, opts.role, base, log, undefined, { ...(uses.length ? { uses } : {}), ...(opts.changedFiles ? { changedFiles: opts.changedFiles } : {}) });
+      return { files: pack.given.files, dropped: pack.given.dropped, budgetBytes: pack.given.budgetBytes, prompt: withKnowledge('', pack.given, pack.root).trim(), uses, events };
+    } finally {
+      if (sandbox) await this.#deps.sandbox.destroy(sandbox).catch(() => undefined);
       rmSync(checkoutDir, { recursive: true, force: true });
     }
   }

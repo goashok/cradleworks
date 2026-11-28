@@ -569,4 +569,32 @@ describe('agent checks and factory drill', () => {
     const drilled = await factory(['drill', '--check', 'security'], checkout, judging());
     expect(drilled.stdout).toContain('security on security/raw-sql: right  rework');
   });
+
+  it('shows what a role would be given from its packs, without running an agent', async () => {
+    const pack = join(root, 'web-pack');
+    const files: Record<string, string> = {
+      'pack.yaml': 'name: web-pack\n',
+      'summary.md': 'Components come from the design system.\n',
+      'rules/everywhere.md': 'Name things plainly.\n',
+      'rules/forms.md': '---\napplies_to: [web/forms/**]\ndescription: How forms validate\n---\nValidate on blur.\n',
+    };
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(join(pack, path, '..'), { recursive: true });
+      writeFileSync(join(pack, path), content);
+    }
+    writeFileSync(join(checkout, '.factory/factory.yaml'), FACTORY_YAML);
+    expect((await factory(['packs', 'add', pack])).code).toBe(0);
+    await git(['-C', checkout, 'add', '-A']);
+    await git(['-C', checkout, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '-m', 'web pack']);
+    await git(['-C', checkout, 'push', '--quiet', 'origin', 'HEAD']);
+    const impl = await factory(['context', 'implementer', '--prompt']);
+    expect(impl.code, impl.stderr).toBe(0);
+    expect(impl.stdout).toContain('packs        web-pack @ ');
+    expect(impl.stdout).toMatch(/rule +web-pack\/rules\/everywhere\.md {2}from pack:web-pack/);
+    expect(impl.stdout).toMatch(/rule +web-pack\/rules\/forms\.md {2}\(listed, read when needed\)/);
+    expect(impl.stdout).toContain('How forms validate (for web/forms/**)');
+    const review = await factory(['context', 'reviewer', '--files', 'web/forms/a.ts']);
+    expect(review.stdout).not.toContain('forms.md  (listed');
+    expect((await factory(['context', 'boss'])).code).toBe(2);
+  });
 });
