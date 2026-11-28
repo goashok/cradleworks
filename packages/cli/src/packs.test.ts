@@ -68,6 +68,11 @@ describe('reading a pack', () => {
     });
   });
 
+  it("pins a folder pack's sibling by its own content, not the folder's", () => {
+    const pack = readPack([{ path: 'pack.yaml', content: 'name: org\nextends: [packs/node-ts]\n' }], { source: '/opt/org', commit: 'sha256:abc' });
+    expect(pack.manifest.extends).toEqual([{ source: '/opt/org', path: 'packs/node-ts' }]);
+  });
+
   it('says what is wrong with a broken pack', () => {
     const pack = readPack([
       { path: 'pack.yaml', content: 'name: Bad Name\ncolour: blue\n' },

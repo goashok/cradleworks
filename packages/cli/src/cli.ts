@@ -546,7 +546,7 @@ async function drillCommand(args: string[], io: CliEnv): Promise<number> {
       ...(values.check ? { check: values.check } : {}),
       ...(values.base ? { base: values.base } : {}),
       json: values.json ?? false,
-    }, await packDrill(ctx.repoRoot, ctx.project.config, knowledgeSource(io)));
+    }, await packDrill(ctx.repoRoot, ctx.project.config, knowledgeSource(io), orgPack(io)));
   } finally {
     await ctx.close();
   }

@@ -112,7 +112,8 @@ export function readPack(files: PackFile[], self?: KnowledgeRef & { commit?: str
     const source = typeof entry.source === 'string' ? entry.source : self?.source;
     if (!source) continue;
     const sameRepo = typeof entry.source !== 'string';
-    const ref = typeof entry.ref === 'string' ? entry.ref : sameRepo ? (self?.commit ?? self?.ref) : undefined;
+    // In git, a sibling is at this pack's commit; a folder's sibling is pinned by its own content.
+    const ref = typeof entry.ref === 'string' ? entry.ref : sameRepo && !(self && isFolder(self.source)) ? (self?.commit ?? self?.ref) : undefined;
     extendsList.push({ source, ...(typeof entry.path === 'string' ? { path: entry.path } : {}), ...(ref ? { ref } : {}) });
   }
 
@@ -451,13 +452,24 @@ function listSkills(repoRoot: string, config: ProjectConfig): Parameters<typeof 
 }
 
 /** The agent checks the project's pinned packs add, after overrides, with their drill cases. */
-export async function packDrill(repoRoot: string, config: ProjectConfig, source: KnowledgeSource): Promise<{ checks: AgentCheckConfig[]; files: Map<string, string> }> {
+export async function packDrill(repoRoot: string, config: ProjectConfig, source: KnowledgeSource, org?: KnowledgeRef): Promise<{ checks: AgentCheckConfig[]; files: Map<string, string> }> {
   const lock = readPacksLock(repoRoot);
   const files = new Map<string, string>();
-  if (!lock?.packs.length) return { checks: [], files };
+  if (!lock?.packs.length && !org) return { checks: [], files };
   const layers: LayerContent[] = [];
   const loaded = new Map<string, LoadedPack>();
-  for (const entry of lock.packs) {
+  // The org's pack first, at its newest commit, with what it extends before it, as runs read it.
+  const visitOrg = async (ref: KnowledgeRef, depth: number): Promise<void> => {
+    if (depth > 8) throw new Error(`${describeRef(ref)}: extends goes more than 8 packs deep`);
+    const commit = await source.resolve(ref);
+    const pack = await source.loadPack(ref, commit);
+    if (loaded.has(pack.manifest.name)) return;
+    for (const parent of pack.manifest.extends) await visitOrg(parent, depth + 1);
+    loaded.set(pack.manifest.name, pack);
+    layers.push(packLayer(pack, { layer: 'org', pack: pack.manifest.name, commit }));
+  };
+  if (org) await visitOrg(org, 0);
+  for (const entry of lock?.packs ?? []) {
     const pack = await source.loadPack(entry, entry.commit);
     loaded.set(entry.name, pack);
     const sub = (config.context.packs ?? []).find((s) => sameSource(s, entry));
