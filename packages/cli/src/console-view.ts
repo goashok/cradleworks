@@ -528,12 +528,17 @@ function environment(events: StoredEvent[]): string {
       const net = p.network as { mode?: string; allow?: string[] } | undefined;
       rows.push(`<li>Sandbox <code>${esc(p.sandboxId)}</code> on <code>${esc(p.branch)}</code>; network ${esc(net?.mode ?? '?')}${net?.allow?.length ? `: ${net.allow.map((h) => `<code>${esc(h)}</code>`).join(' ')}` : ''}</li>`);
     } else if (e.type === 'context_pack_built') {
-      const files = (p.files as Array<{ path: string; kind?: string; sha256?: string; load?: string; lock?: string }> | undefined) ?? [];
+      const files = (p.files as Array<{ path: string; kind?: string; sha256?: string; load?: string; lock?: string; origin?: string; listed?: string }> | undefined) ?? [];
       const dropped = (p.dropped as string[] | undefined) ?? [];
-      const file = (f: { path: string; sha256?: string }) => `<code>${esc(f.path)}</code>${f.sha256 ? ` <span class="muted small" title="${esc(f.sha256)}">${esc(f.sha256.replace('sha256:', '').slice(0, 10))}</span>` : ''}`;
+      const origin = (f: { origin?: string }) => (f.origin ? ` <span class="muted small">from ${esc(f.origin.replace(/^(pack|org):/, (_m, l: string) => (l === 'org' ? 'org pack ' : 'pack ')))}</span>` : '');
+      const file = (f: { path: string; sha256?: string; origin?: string }) => `<code>${esc(f.path)}</code>${f.sha256 ? ` <span class="muted small" title="${esc(f.sha256)}">${esc(f.sha256.replace('sha256:', '').slice(0, 10))}</span>` : ''}${origin(f)}`;
       const added = files.filter((f) => f.kind === 'prompt');
       const skills = files.filter((f) => f.kind === 'skill');
-      const rules = files.filter((f) => f.kind !== 'prompt' && f.kind !== 'skill');
+      const isRule = (f: { kind?: string }) => !f.kind || f.kind === 'rule';
+      const rules = files.filter((f) => isRule(f) && f.listed !== 'index');
+      const indexed = files.filter((f) => isRule(f) && f.listed === 'index');
+      const repos = files.filter((f) => f.kind === 'repo');
+      const summaries = files.filter((f) => f.kind === 'summary');
       const who = p.role ? `the ${esc(p.role)}` : 'the agent';
       if (added.length) rows.push(`<li>Team's prompt addition for ${who}: ${added.map(file).join(', ')}</li>`);
       if (skills.length) {
@@ -543,12 +548,30 @@ function environment(events: StoredEvent[]): string {
       const missing = (p.skillsMissing as string[] | undefined) ?? [];
       if (missing.length) rows.push(`<li class="bad-t">Skills named in factory.yaml but not on the base branch: ${missing.map((m) => `<code>${esc(m)}</code>`).join(', ')}</li>`);
       rows.push(`<li>Project rules given to ${who}: ${rules.length ? rules.map(file).join(', ') : 'none'}</li>`);
+      if (indexed.length) rows.push(`<li>Pack rules listed for ${who} to read when the work touches them: ${indexed.map(file).join(', ')}</li>`);
+      if (repos.length) rows.push(`<li>Read-only repositories offered: ${repos.map((f) => `<code>${esc(f.path.split('/').pop())}</code>${origin(f)}`).join(', ')}</li>`);
+      if (summaries.length) rows.push(`<li>Pack summaries: ${summaries.map(file).join(', ')}</li>`);
       if (dropped.length) rows.push(`<li class="bad-t">Left out, over the context budget: ${dropped.map((d) => `<code>${esc(d)}</code>`).join(', ')}</li>`);
     } else if (e.type === 'skills_opened') {
       const offered = (p.offered as string[] | undefined) ?? [];
       const opened = (p.opened as string[] | undefined) ?? [];
       const unopened = offered.filter((s) => !opened.includes(s));
       rows.push(`<li>Skills the agent opened: ${opened.length ? opened.map((s) => `<code>${esc(s)}</code>`).join(', ') : 'none'}${unopened.length ? `; not opened: ${unopened.map((s) => `<code>${esc(s)}</code>`).join(', ')}` : ''}</li>`);
+    } else if (e.type === 'knowledge_loaded') {
+      const layers = (p.layers as Array<{ layer: string; pack: string; commit: string }> | undefined) ?? [];
+      const overridden = (p.overridden as string[] | undefined) ?? [];
+      const warnings = (p.warnings as string[] | undefined) ?? [];
+      const errors = (p.errors as string[] | undefined) ?? [];
+      rows.push(`<li>Knowledge packs: ${layers.length ? layers.map((l) => `${l.layer === 'org' ? 'org pack ' : ''}<code>${esc(l.pack)}</code> <span class="muted small">@ ${esc(l.commit.replace(/^sha256:/, '').slice(0, 12))}</span>`).join(', ') : 'none'}${overridden.length ? `; left out by this repository: ${overridden.map((o) => `<code>${esc(o)}</code>`).join(', ')}` : ''}</li>`);
+      for (const w of warnings) rows.push(`<li class="bad-t">${esc(w)}</li>`);
+      for (const er of errors) rows.push(`<li class="bad-t">${esc(er)}</li>`);
+    } else if (e.type === 'context_opened') {
+      const offered = (p.offered as string[] | undefined) ?? [];
+      const opened = (p.opened as string[] | undefined) ?? [];
+      const unopened = offered.filter((s) => !opened.includes(s));
+      rows.push(`<li>Pack rules and repositories the agent read: ${opened.length ? opened.map((s) => `<code>${esc(s)}</code>`).join(', ') : 'none'}${unopened.length ? `; not read: ${unopened.map((s) => `<code>${esc(s)}</code>`).join(', ')}` : ''}</li>`);
+    } else if (e.type === 'read_only_repo_missing') {
+      rows.push(`<li class="bad-t">Read-only repository <code>${esc(p.name)}</code> not given: ${esc(p.error)}</li>`);
     } else if (e.type === 'network_decisions') {
       const ds = (p.decisions as Array<{ host: string; port: number; decision: string; reason?: string }> | undefined) ?? [];
       const denied = ds.filter((d) => d.decision === 'deny');
@@ -560,7 +583,7 @@ function environment(events: StoredEvent[]): string {
       rows.push(`<li>Agent <code>${esc(p.agent)}</code> on <code>${esc(p.model)}</code>, limits ${l?.maxWallSeconds ? `${Math.round(l.maxWallSeconds / 60)} min` : '—'} and ${l?.maxSpendUsd !== undefined ? money(l.maxSpendUsd) : '—'}</li>`);
     }
   }
-  return rows.length ? `<details class="card"><summary><b>Where it ran</b> <span class="muted small">sandbox, network, rules, skills, limits</span></summary><ul>${rows.join('')}</ul></details>` : '';
+  return rows.length ? `<details class="card"><summary><b>Where it ran</b> <span class="muted small">sandbox, network, rules, skills, packs, limits</span></summary><ul>${rows.join('')}</ul></details>` : '';
 }
 
 export function runBody(v: RunView, rawLog: string): string {

@@ -11,6 +11,7 @@ full. Everything here lives in your repository's `.factory/` folder and is revie
   prompts/<role>.md       how one role should work differently here
   skills/<name>/          instructions for one kind of work, vendored and pinned
   skills.lock             where each skill came from, and its hash
+  packs.lock              the knowledge packs this repository uses, pinned to commits
   drill/<check>/          changes with a known verdict, to prove a check still catches them
   specs/                  approved specs, committed by the factory
 ```
@@ -24,6 +25,7 @@ full. Everything here lives in your repository's `.factory/` folder and is revie
 | Follow a procedure for one kind of work, maybe with scripts (a house style, a testing recipe, a marketplace skill) | A **skill**, given to the roles that need it | [Skills](add-a-project.md#skills) |
 | Check one thing on every change, with its own verdict (security, accessibility, migration safety) | An **agent check** in Verify | [Agent checks](verify-and-approve.md#agent-checks) |
 | Know that a check still catches what it should | **Drill cases** | [Drill your checks](verify-and-approve.md#drill-your-checks) |
+| Share rules, skills, checks and example repositories across many repositories (a service framework, a UI kit, a security policy) | A **knowledge pack** | [Knowledge packs](knowledge-packs.md) |
 | Run a command on every change (lint, contract tests, a type check) | A **`stack` command** | [Write factory.yaml](add-a-project.md#1-write-factoryyaml) |
 | Keep a person on certain files | **`protected_paths`** | [Configuration](../reference/configuration.md) |
 | Know whether any of these helped | An **eval suite** and **`factory stats`** | [Measure your own factory](measuring.md) |

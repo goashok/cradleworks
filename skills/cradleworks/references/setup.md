@@ -70,6 +70,19 @@ These are skills the factory gives its own agents, not this skill.
 2. If the skill needs tools in the image, record them with `factory skills require`.
 3. Check: `factory validate` (it runs the requirements in the image) and `factory skills list`.
 
+## Knowledge packs shared across repositories
+
+For rules, skills, checks and example repositories a team keeps in one place for many repositories.
+
+1. `factory docs knowledge-packs "What a pack looks like"` if they're writing a pack; it can start
+   as a folder on their machine.
+2. `factory docs knowledge-packs "Subscribe a repository"`. Run `factory packs add` with their
+   source, and read its output with them: the scripts its skills carry and the commands Verify
+   will run. Check: `factory validate` (a clash between the pack and the repository's own items
+   is a problem; `factory docs knowledge-packs "Layers, and when two of them clash"` says how to
+   settle it) and `factory packs list`.
+3. After their next task, `factory log <id>` shows the packs loaded and what each agent was given.
+
 ## An agent check in Verify
 
 1. `factory docs verify-and-approve "Agent checks"`. Help them choose the skill and whether it

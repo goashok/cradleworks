@@ -68,9 +68,28 @@ export function formatEvent(event: StoredEvent, options: LogOptions = {}): strin
       const files = (p.files as Array<{ path: string; kind?: string; sha256?: string }> | undefined) ?? [];
       const dropped = (p.dropped as unknown[] | undefined) ?? [];
       const hash = (f: { sha256?: string }) => (f.sha256 ? ` ${f.sha256.replace('sha256:', '').slice(0, 10)}` : '');
-      const shown = files.map((f) => `${f.kind === 'prompt' ? 'prompt addition ' : f.kind === 'skill' ? `skill (${(f as { load?: string }).load ?? 'on-demand'}${(f as { lock?: string }).lock && (f as { lock?: string }).lock !== 'ok' ? `, ${(f as { lock?: string }).lock}` : ''}) ` : ''}${f.path}${hash(f)}`);
+      const from = (f: { origin?: string; listed?: string }) => `${f.listed === 'index' ? ' (indexed)' : ''}${f.origin ? ` [${f.origin}]` : ''}`;
+      const shown = files.map((f) => `${f.kind === 'prompt' ? 'prompt addition ' : f.kind === 'skill' ? `skill (${(f as { load?: string }).load ?? 'on-demand'}${(f as { lock?: string }).lock && (f as { lock?: string }).lock !== 'ok' ? `, ${(f as { lock?: string }).lock}` : ''}) ` : f.kind === 'repo' ? 'read-only repo ' : f.kind === 'summary' ? 'summary ' : ''}${f.path}${hash(f)}${from(f as { origin?: string; listed?: string })}`);
       return line('context', `${p.role ? `${String(p.role)}: ` : ''}${shown.join(', ')}${dropped.length ? ` (${dropped.length} dropped)` : ''}`);
     }
+    case 'knowledge_loaded': {
+      const layers = (p.layers as Array<{ layer: string; pack: string; commit: string; problems?: string[] }> | undefined) ?? [];
+      const extra = [
+        ...((p.overridden as string[] | undefined)?.length ? [`overridden: ${(p.overridden as string[]).join(', ')}`] : []),
+        ...((p.warnings as string[] | undefined) ?? []),
+        ...((p.errors as string[] | undefined) ?? []).map((e) => `error: ${e}`),
+      ];
+      return line('packs', `${layers.map((l) => `${l.layer === 'org' ? 'org ' : ''}${l.pack} @ ${l.commit.replace(/^sha256:/, '').slice(0, 12)}`).join(', ') || 'none'}${extra.length ? `; ${extra.join('; ')}` : ''}`);
+    }
+    case 'context_opened': {
+      const opened = (p.opened as string[] | undefined) ?? [];
+      const offered = (p.offered as string[] | undefined) ?? [];
+      return line('read', `opened ${opened.length ? opened.join(', ') : 'none'} of ${offered.join(', ')}`);
+    }
+    case 'read_only_repo_given':
+      return line('read-only', `${String(p.name ?? '')} @ ${String(p.commit ?? '').slice(0, 12)} (${Math.round(Number(p.bytes ?? 0) / 1024)} KB)`);
+    case 'read_only_repo_missing':
+      return line('read-only', `${String(p.name ?? '')} not given: ${String(p.error ?? '')}`);
     case 'upstream_given': {
       const tasks = (p.tasks as Array<{ taskId: string; repo: string; patch: boolean }> | undefined) ?? [];
       return line('builds on', tasks.map((t) => `${t.taskId} in ${t.repo}${t.patch ? '' : ' (no change kept)'}`).join(', '));

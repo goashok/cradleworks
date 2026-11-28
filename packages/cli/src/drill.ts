@@ -11,7 +11,13 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import { advisoryReason, caseTask, CONTROLS, DRILL_DIR, drillCases, KNOWN_MISSES, parseKnownMisses, type DrillCase, type Project, type ProjectConfig } from '@cradleworks/core';
+import { advisoryReason, caseTask, CONTROLS, DRILL_DIR, drillCases, KNOWN_MISSES, parseKnownMisses, type AgentCheckConfig, type DrillCase, type Project, type ProjectConfig } from '@cradleworks/core';
+
+/** Agent checks from the project's packs, with their drill cases at the paths a repository's own would have. */
+export interface PackDrill {
+  checks: AgentCheckConfig[];
+  files: Map<string, string>;
+}
 
 export interface DrillIo {
   stdout: (text: string) => void;
@@ -44,13 +50,13 @@ function drillPaths(repoRoot: string): string[] {
 }
 
 /** What `factory validate` says about `.factory/drill/`. */
-export function checkDrill(repoRoot: string, config: ProjectConfig): { problems: string[]; notes: string[] } {
+export function checkDrill(repoRoot: string, config: ProjectConfig, packChecks: string[] = []): { problems: string[]; notes: string[] } {
   const problems: string[] = [];
   const notes: string[] = [];
   const paths = drillPaths(repoRoot);
   const cases = drillCases(paths);
   const checks = config.verify.agentChecks ?? [];
-  const groups = new Set([REVIEWER, CONTROLS, ...checks.map((c) => c.name)]);
+  const groups = new Set([REVIEWER, CONTROLS, ...checks.map((c) => c.name), ...packChecks]);
   for (const group of new Set(cases.map((c) => c.group))) {
     if (!groups.has(group)) problems.push(`${DRILL_DIR}/${group}/ is not for the reviewer, the controls or an agent check (checks: ${checks.map((c) => c.name).join(', ') || 'none'})`);
   }
@@ -78,10 +84,11 @@ interface CaseResult {
   runIds: string[];
 }
 
-export async function runDrill(repoRoot: string, project: Project, review: Review, io: DrillIo, opts: { check?: string; base?: string; json: boolean }): Promise<number> {
-  const paths = drillPaths(repoRoot);
+export async function runDrill(repoRoot: string, project: Project, review: Review, io: DrillIo, opts: { check?: string; base?: string; json: boolean }, packs?: PackDrill): Promise<number> {
+  const paths = [...drillPaths(repoRoot), ...(packs?.files.keys() ?? [])];
   const cases = drillCases(paths);
-  const checks = project.config.verify.agentChecks ?? [];
+  const own = project.config.verify.agentChecks ?? [];
+  const checks = [...own, ...(packs?.checks ?? []).filter((c) => !own.some((o) => o.name === c.name))];
   const known = new Set([REVIEWER, ...checks.map((c) => c.name)]);
   if (opts.check && !known.has(opts.check)) {
     io.stderr(`factory drill: no agent check "${opts.check}" (checks: ${checks.map((c) => c.name).join(', ') || 'none'}; or reviewer)\n`);
@@ -98,7 +105,7 @@ export async function runDrill(repoRoot: string, project: Project, review: Revie
     return 2;
   }
   const misses = parseKnownMisses(existsSync(join(repoRoot, KNOWN_MISSES)) ? readFileSync(join(repoRoot, KNOWN_MISSES), 'utf8') : undefined);
-  const read = (p: string) => readFileSync(join(repoRoot, p), 'utf8');
+  const read = (p: string) => packs?.files.get(p) ?? readFileSync(join(repoRoot, p), 'utf8');
 
   const once = async (target: string, c: DrillCase) => {
     const task = caseTask(c.name, c.taskPath ? read(c.taskPath) : undefined);

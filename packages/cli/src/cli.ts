@@ -7,13 +7,14 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { ConfigError, DENIED_COMMANDS, KNOWN_CI_PATHS, KNOWN_SECRET_PATTERNS, loadProjectConfig } from '@cradleworks/config';
 import { Orchestrator, WorkItemRepository, type Evidence, type Progress, type Project, type Task, type TaskOutcome, type WorkItem, type WorkProgress } from '@cradleworks/core';
-import { AGENT_ROLES, type AgentRuntime, type CI, type StateStore, type Tracker } from '@cradleworks/interfaces';
+import { AGENT_ROLES, type AgentRuntime, type CI, type KnowledgeRef, type StateStore, type Tracker } from '@cradleworks/interfaces';
 import { findDocker } from '@cradleworks/adapter-local';
 import { openStore } from './store.ts';
 import { checkImage } from './image-check.ts';
 import { recoverOpenWork, runPass, type PassEvent } from '@cradleworks/runner';
 import { formatLog } from './log.ts';
 import { checkRequirements, checkSkills, skillsCommand, type RequirementRunner } from './skills.ts';
+import { checkPacks, GitKnowledgeSource, packDrill, packsCommand } from './packs.ts';
 import { checkDrill, runDrill } from './drill.ts';
 import { evalCommand } from './eval/command.ts';
 import { findSection, findTopic, formatSections, formatTopicList, loadTopics, searchDocs } from './docs.ts';
@@ -89,6 +90,11 @@ export async function run(argv: string[], io: CliEnv): Promise<number> {
         const root = findProjectRoot(io.cwd);
         if (!root) throw new UsageError(`no .factory/factory.yaml in ${io.cwd} or any folder above it`);
         return await skillsCommand(rest, io, root, loadProjectConfig(root));
+      }
+      case 'packs': {
+        const root = findProjectRoot(io.cwd);
+        if (!root) throw new UsageError(`no .factory/factory.yaml in ${io.cwd} or any folder above it`);
+        return await packsCommand(rest, io, root, loadProjectConfig(root), knowledgeSource(io));
       }
       case undefined:
       case 'help':
@@ -170,6 +176,9 @@ const USAGE = `Usage:
   factory skills list | add <git-url|folder> [--path <dir>] [--ref <ref>] [--name <n>] | update <name> [--ref <ref>] | lock <name>
                                     Vendor agent skills into .factory/skills/ and pin them in
                                     .factory/skills.lock; nothing is committed
+  factory packs list | add <git-url|folder> [--path <dir>] [--ref <ref>] [--applies-to <glob>] | update [<name>...] [--ref <ref>] | remove <name>
+                                    Subscribe to knowledge packs in context.packs and pin them
+                                    in .factory/packs.lock; nothing is committed
   factory log <run-id|id> [--full] [--json]
                                     Replay a run's event log: every step, tool call and file change
   factory console [--port <n>]      A local web page of the work, what waits on a person, spend and
@@ -297,9 +306,7 @@ async function validateProject(args: string[], io: CliEnv): Promise<number> {
   const skills = checkSkills(repoRoot, config);
   problems.push(...skills.problems);
   notes.push(...skills.notes);
-  const drill = checkDrill(repoRoot, config);
-  problems.push(...drill.problems);
-  notes.push(...drill.notes);
+
   notes.push(...checkImage(repoRoot));
 
   // Prompt additions: one file per role, added to that role's prompt once on the base branch.
@@ -324,13 +331,29 @@ async function validateProject(args: string[], io: CliEnv): Promise<number> {
   problems.push(...requirements.problems);
   notes.push(...requirements.notes);
 
+  // Knowledge packs: the lock, each pack at its pinned commit, and the layers combined.
+  const packs = await checkPacks(repoRoot, config, knowledgeSource(io));
+  problems.push(...packs.problems);
+  notes.push(...packs.notes);
+  const drill = checkDrill(repoRoot, config, packs.checks);
+  problems.push(...drill.problems);
+  notes.push(...drill.notes);
+  for (const { pack, command } of packs.requires) {
+    if (!runner) {
+      notes.push(`could not check what the pack ${pack} needs (${command}) in ${config.stack.image}`);
+      continue;
+    }
+    const result = await runner(command);
+    if (!result.ok) problems.push(`the pack ${pack} needs \`${command}\` to work, and it fails in ${config.stack.image}${result.detail ? `: ${result.detail}` : ''}. Add it to the image`);
+  }
+
   const rules = config.context.rules.flatMap((p) => globSync(p, { cwd: repoRoot })).length;
   if (values.json) {
-    const summary = { project: config.project, ruleFiles: rules, promptAdditions: additions.length, skills: skills.count, image: config.stack.image, adapters: config.adapters };
+    const summary = { project: config.project, ruleFiles: rules, promptAdditions: additions.length, skills: skills.count, packs: packs.count, image: config.stack.image, adapters: config.adapters };
     io.stdout(`${JSON.stringify({ ok: problems.length === 0, repoRoot, ...summary, notes, problems })}\n`);
     return problems.length === 0 ? 0 : 2;
   }
-  io.stdout(`${relativeOrSelf(io.cwd, repoRoot)}: project ${config.project}, ${rules} rule file(s), ${additions.length} prompt addition(s), ${skills.count} skill(s), image ${config.stack.image}\n`);
+  io.stdout(`${relativeOrSelf(io.cwd, repoRoot)}: project ${config.project}, ${rules} rule file(s), ${additions.length} prompt addition(s), ${skills.count} skill(s)${packs.count ? `, ${packs.count} pack(s)` : ''}, image ${config.stack.image}\n`);
   for (const note of notes) io.stdout(`  note: ${note}\n`);
   for (const problem of problems) io.stderr(`  problem: ${problem}\n`);
   io.stdout(problems.length === 0 ? 'ok\n' : '');
@@ -518,7 +541,7 @@ async function drillCommand(args: string[], io: CliEnv): Promise<number> {
       ...(values.check ? { check: values.check } : {}),
       ...(values.base ? { base: values.base } : {}),
       json: values.json ?? false,
-    });
+    }, await packDrill(ctx.repoRoot, ctx.project.config, knowledgeSource(io)));
   } finally {
     await ctx.close();
   }
@@ -1264,6 +1287,8 @@ async function openProject(io: CliEnv, dir: string = io.cwd): Promise<ProjectCon
     ...(tracker ? { tracker } : {}),
     hardRules: { protectedPaths: KNOWN_CI_PATHS, secretPatterns: KNOWN_SECRET_PATTERNS, deniedCommands: DENIED_COMMANDS },
     workRoot: join(home, 'work'),
+    knowledge: knowledgeSource(io),
+    ...(orgPack(io) ? { orgPack: orgPack(io)! } : {}),
   });
   const project: Project = { repo, config, ...(Object.keys(related).length ? { related } : {}) };
   return { repoRoot, project, orchestrator, store, repository: new WorkItemRepository(store), ...(tracker ? { tracker } : {}), close: () => store.close() };
@@ -1277,6 +1302,20 @@ export function findProjectRoot(from: string): string | undefined {
     if (parent === dir) return undefined;
     dir = parent;
   }
+}
+
+/** Packs and read-only repositories, fetched with this machine's git into the factory's home. */
+function knowledgeSource(io: CliEnv): GitKnowledgeSource {
+  return new GitKnowledgeSource({ cacheDir: join(factoryHome(io), 'packs'), env: io.env });
+}
+
+/** The org's pack, from CRADLEWORKS_ORG_PACK: `<git-url | folder>[#<folder in it>][@<ref>]`. */
+export function orgPack(io: Pick<CliEnv, 'env'>): KnowledgeRef | undefined {
+  const text = io.env.CRADLEWORKS_ORG_PACK?.trim();
+  if (!text) return undefined;
+  const m = /^(.*?)(?:#([^@#]+))?(?:@([^@/#]+))?$/.exec(text);
+  const source = m?.[1] ?? text;
+  return { source, ...(m?.[2] ? { path: m[2] } : {}), ...(m?.[3] ? { ref: m[3] } : {}) };
 }
 
 function factoryHome(io: CliEnv): string {

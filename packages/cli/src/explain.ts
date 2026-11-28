@@ -40,6 +40,8 @@ function describe(f: Field): string {
       return 'a string or a list of strings';
     case 'object':
       return 'a mapping';
+    case 'list':
+      return 'a list of mappings';
     default:
       return f.kind;
   }
@@ -47,6 +49,7 @@ function describe(f: Field): string {
 
 /** Every key the schema knows, leaves and mappings, in schema order. */
 export function schemaKeys(field: Field = FACTORY_YAML, prefix = ''): KeyInfo[] {
+  if (field.kind === 'list') return schemaKeys(field.item, `${prefix}[]`);
   if (field.kind !== 'object') return [];
   const out: KeyInfo[] = [];
   const add = (name: string, f: Field) => {

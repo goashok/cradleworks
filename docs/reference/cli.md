@@ -30,6 +30,7 @@ factory docs [<topic> [<section>]] [--sections] [--search <words>]
 factory config explain [<key>...]
 factory config get <key>
 factory skills list | add <git-url|folder> [--path <dir>] [--ref <ref>] [--name <name>] | update <name> [--ref <ref>] | lock <name>
+factory packs list | add <git-url|folder> [--path <dir>] [--ref <ref>] [--applies-to <glob>] | update [<name>...] [--ref <ref>] | remove <name>
 factory log <run-id|work-item-id> [--full] [--json]
 factory help
 ```
@@ -270,6 +271,27 @@ happens on this machine; nothing is committed, so the result is a change to revi
 | `lock <name>` | Records the folder as it is now. A changed copy of someone else's skill becomes your own, with where it was forked from |
 
 Exit status: 0 done, 2 refused (bad source, an existing skill on `add`, a local skill on `update`).
+
+## `factory packs`
+
+Subscribes the repository to knowledge packs in `context.packs` and pins each one, every pack it
+extends, and every read-only repository, in `.factory/packs.lock`. Fetching happens on this
+machine, with its git and any `GITHUB_TOKEN` or `GITLAB_TOKEN` in the environment; fetched commits
+are kept in `$CRADLEWORKS_HOME/packs/`. Nothing is committed. See
+[Knowledge packs](../guides/knowledge-packs.md).
+
+| Command | Does |
+| --- | --- |
+| `list` | Each pinned pack (and the pack that extends it), its commit, and what it holds; then the read-only repositories |
+| `add <git-url> [--path <dir>] [--ref <ref>] [--applies-to <glob>]` | Adds the subscription to `factory.yaml`, keeping its comments, and pins the pack and what it extends. Prints what it holds, any scripts its skills carry, and each command Verify will run. `--applies-to` (repeatable) narrows the pack to those files |
+| `add <folder>` | The same for a folder on this machine, pinned by a hash of its content; for trying a pack before publishing it |
+| `update [<name>...]` | Moves the named packs and read-only repositories (or all) to the newest commit of their ref. `--ref <ref>` with one pack name changes the ref it follows in `factory.yaml` |
+| `remove <name>` | Drops a subscribed pack from `factory.yaml` and its entries from the lock |
+
+Exit status: 0 done, 2 refused (bad source, a pack with problems, two versions of one pack needed).
+
+The organization's pack is set with `CRADLEWORKS_ORG_PACK` (`<git-url | folder>[#<folder>][@<ref>]`)
+on the machine that runs the factory; it isn't pinned.
 
 ## `factory init [<dir>]`
 

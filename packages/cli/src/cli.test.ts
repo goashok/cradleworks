@@ -542,4 +542,31 @@ describe('agent checks and factory drill', () => {
     expect(reviewed.code).toBe(1);
     expect(reviewed.stdout).toContain('rework, high risk');
   });
+
+  it('drills a check that comes from a pack, with the pack\'s own drill cases', async () => {
+    const pack = join(root, 'security-pack');
+    const files: Record<string, string> = {
+      'pack.yaml': 'name: security-pack\n',
+      'skills/sec2/SKILL.md': SEC.replace('name: sec', 'name: sec2'),
+      'checks/security.yaml': 'skill: sec2\nblocks: true\n',
+      'drill/security/raw-sql.patch': patch('raw.txt'),
+      'drill/security/raw-sql.md': '# Add an unsafe query\n',
+    };
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(join(pack, path, '..'), { recursive: true });
+      writeFileSync(join(pack, path), content);
+    }
+    writeFileSync(join(checkout, '.factory/factory.yaml'), FACTORY_YAML + 'verify: { tester: false }\n');
+    const added = await factory(['packs', 'add', pack]);
+    expect(added.code, added.stderr).toBe(0);
+    expect(added.stdout).toContain('security-pack @ sha256:');
+    await git(['-C', checkout, 'add', '-A']);
+    await git(['-C', checkout, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '-m', 'pack']);
+    await git(['-C', checkout, 'push', '--quiet', 'origin', 'HEAD']);
+    const v = await factory(['validate']);
+    expect(v.stderr).toBe('');
+    expect(v.stdout).toContain('1 pack(s)');
+    const drilled = await factory(['drill', '--check', 'security'], checkout, judging());
+    expect(drilled.stdout).toContain('security on security/raw-sql: right  rework');
+  });
 });

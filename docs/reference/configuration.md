@@ -64,6 +64,18 @@ the build and tests before finishing. The Verify station runs them again itself,
 | --- | --- | --- | --- | --- |
 | `rules` | glob or list of globs | `[.factory/rules/*.md]` | ✅ | Rule files every agent is told to read and follow. They're matched on the base branch (never the branch under work), copied into the sandbox's read-only reference folder, and share a 256 KB budget, and any file over budget is dropped and listed in the log. Each pattern must match at least one file. |
 | `include` | path or list | `[.]` | ⏳ later | The parts of the repo the repo map will cover. Today it's checked to exist; the agent can read the whole checkout either way. |
+| `packs` | list | none | ✅ | Knowledge packs this repository subscribes to: rules, skills, prompt additions, checks, commands and read-only repositories that a team or the organization keeps in one place. Each one is pinned in `.factory/packs.lock`; add, move and remove them with `factory packs`. See [Knowledge packs](../guides/knowledge-packs.md). |
+| `packs[].source` | git URL or absolute folder | — | ✅ | Where the pack lives. A folder on this machine is fine for trying a pack; a factory elsewhere can't read it. |
+| `packs[].path` | path | the repository's root | ✅ | The pack's folder inside the source, the one holding `pack.yaml`. |
+| `packs[].ref` | branch or tag | the default branch | ✅ | What `factory packs update` follows. Runs always use the commit in `.factory/packs.lock`, never the newest one. |
+| `packs[].applies_to` | glob or list of globs | none | ✅ | Narrows the whole pack to these files: its scoped rules and skills are offered only when the work touches a match. Combined with each item's own `applies_to`, so both must match. |
+| `read_only_repos` | list | none | ✅ | Other repositories agents may read but never change, such as a sample service or a shared library, cloned at their pinned commit into `read-only-repos/<name>` next to the checkout. Not the same as `related_repos`, which the factory changes: a repository may be in only one of the two. |
+| `read_only_repos[].name` | name | — | ✅ | How agents and the planner refer to it (`repo:<name>`); lowercase letters, digits and dashes. |
+| `read_only_repos[].source` | git URL or absolute folder | — | ✅ | Where it lives. |
+| `read_only_repos[].path` | path | the whole repository | ✅ | Just this folder of it. |
+| `read_only_repos[].ref` | branch or tag | the default branch | ✅ | What `factory packs update` follows; runs use the commit in `.factory/packs.lock`. |
+| `read_only_repos[].description` | text | none | ✅ | One line shown to agents, so they know when it's worth opening. |
+| `overrides` | list of item ids | none | ✅ | Pack items this repository leaves out, such as `java-service/skills/add-endpoint` or `java-service/commands/archtest`, usually to use its own of the same name. An item the pack marks `required` can't be left out; an id that matches nothing is a warning in `factory validate`. |
 
 **Prompt additions** need no config: a file `.factory/prompts/<role>.md` (`specifier`, `planner`,
 `implementer`, `tester` or `reviewer`) is added to that role's prompt. Like rules, it is read from the

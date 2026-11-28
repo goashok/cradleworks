@@ -11,7 +11,8 @@ Each milestone ends with something that runs. M0 to M5 are done.
 | M4 | Budgets and security | Per-user caps, a hard-deny list, scoped tokens, an evaluation of microVM sandboxes | Budget-stop and deny-list tests pass | ✅ Done |
 | M5 | Eval and learning loop | The eval suite running on every core change, failure tagging, a weekly report | Changes that lower the pass rate are caught | ✅ Done. Exit check: a docs-only change is skipped; a weakened reviewer is caught by the reviewer drill ([how](guides/evaluating.md)) |
 | M6 | Portability and console | A second agent runtime (OpenAI Codex CLI), a non-GitHub adapter, a local web console | The pass rate holds with no core change | |
-| M7 | Real-codebase validation | The factory on a real repository the team didn't build | Results compared with today's baseline | |
+| M7 | Knowledge packs | Rules, skills, prompt additions, checks, commands and read-only repositories shared across repositories as pinned packs, layered org → packs → repository, chosen per task by the planner ([guide](guides/knowledge-packs.md)) | One pack, used by two repositories, changes what the agents build, and the run logs show which pack items each agent used | In progress |
+| M8 | Real-codebase validation | The factory on a real repository the team didn't build | Results compared with today's baseline | |
 
 ## What M1 proved
 

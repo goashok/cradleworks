@@ -1,6 +1,6 @@
 ---
 name: cradleworks
-description: Helps someone use the Cradleworks software factory (the `factory` command, and a repository's `.factory/` folder). Use it in any repository that has a `.factory/` folder, whenever the question is about the factory or its agents (spec, planner, implementer, tester, reviewer), gates, approvals, merging, the sandbox and its network, budgets and cost, skills or rules for the agents, agent checks, measuring whether a change to the factory or its models helped, or why a task stopped, even when the question doesn't name Cradleworks. Also for setting up a project or a feature step by step, and for explaining a command or a factory.yaml key.
+description: Helps someone use the Cradleworks software factory (the `factory` command, and a repository's `.factory/` folder). Use it in any repository that has a `.factory/` folder, whenever the question is about the factory or its agents (spec, planner, implementer, tester, reviewer), gates, approvals, merging, the sandbox and its network, budgets and cost, skills, rules or knowledge packs for the agents, agent checks, measuring whether a change to the factory or its models helped, or why a task stopped, even when the question doesn't name Cradleworks. Also for setting up a project or a feature step by step, and for explaining a command or a factory.yaml key.
 ---
 
 # Helping someone use Cradleworks
@@ -64,7 +64,7 @@ For "it didn't work" or "why did it stop", use
 ## What costs money, and what changes things
 
 Commands that only read are fine to run whenever they help: `help`, `docs`, `config explain`,
-`validate`, `status`, `log`, `stats`, `skills list`, `eval check`, `eval report` and
+`validate`, `status`, `log`, `stats`, `skills list`, `packs list`, `eval check`, `eval report` and
 `eval compare`.
 
 Ask first, and say what it will cost or change, before running anything else. In particular:
