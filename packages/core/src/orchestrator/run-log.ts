@@ -37,6 +37,8 @@ export type RunLogEntry =
   | { type: 'plan_checked'; attempt: number; problems: string[] }
   | { type: 'check_decided'; what: 'spec' | 'plan'; verdict: 'approved' | 'rejected'; reasons: string[] }
   | { type: 'acceptance_tests'; files: string[]; note?: string }
+  /** The tester's work, in its own run. */
+  | { type: 'tester_run'; what: 'acceptance_tests' | 'test_review'; runId: string }
   | { type: 'budget_stopped'; reason: string }
   | { type: 'review_retried'; check?: string; reason: string }
   /** One agent check's verdict in Verify, or in a review by hand. */

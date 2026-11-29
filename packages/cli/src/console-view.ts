@@ -134,7 +134,7 @@ export function runName(r: { station: Run['station']; agentProfile?: Run['agentP
     case 'build':
       return 'Build: the implementer writes the change';
     case 'verify':
-      return 'Verify: checks, tests and review';
+      return role === 'tester' ? 'Tester writes or reviews the acceptance tests' : 'Verify: checks, tests and review';
     default:
       return r.station.replace(/_/g, ' ');
   }

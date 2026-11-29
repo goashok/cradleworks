@@ -37,7 +37,7 @@ import {
 import { resolveAgent, type AgentCheckConfig, type ProjectConfig } from '../config/types.ts';
 import type { WorkItemEvent } from '../domain/events.ts';
 import { newId, type IdKind } from '../domain/ids.ts';
-import { TERMINAL_WORK_ITEM_STATES, type AgentCheckResult, type CheckResult, type CiResult, type Evidence, type GateMode, type ReviewResult, type Station, type Task, type TaskState, type VerifyVerdict, type WorkItem, type WorkItemState } from '../domain/types.ts';
+import { TERMINAL_WORK_ITEM_STATES, type AgentCheckResult, type CheckResult, type CiResult, type Evidence, type GateMode, type ReviewResult, type RunOutcome, type Station, type Task, type TaskState, type VerifyVerdict, type WorkItem, type WorkItemState } from '../domain/types.ts';
 import { DEFAULT_CONTEXT_BUDGET_BYTES, matchRules, promptAdditionPath, type ContextFile } from './context-pack.ts';
 import {
   citedRule,
@@ -501,9 +501,9 @@ export class Orchestrator {
           const acceptance = task.evidence?.checks.find((c) => c.name === 'acceptance');
           if (rework && spec && task.acceptanceTests && !task.testDisputes && acceptance && (acceptance.outcome === 'failed' || acceptance.outcome === 'timed_out')) {
             step = 'test review';
-            const review = await this.#reviewAcceptanceTests(project, workItemId, task, spec, sandbox, reason, acceptance.outputTail ?? '', runId, log, base);
+            const review = await this.#testerRun(project, workItemId, taskId, 'test_review', log, (testerRunId, testerLog) => this.#reviewAcceptanceTests(project, workItemId, task, spec, sandbox!, reason, acceptance.outputTail ?? '', testerRunId, testerLog, base), (r) => (r.ok ? 'succeeded' : 'failed'));
             const latest = await this.#emit(wi.id, [
-              { type: 'task_tests_disputed', at: this.#clock(), taskId, runId: `${runId}-test-review`, dispute: reason, verdict: review.verdict, reasons: review.reasons, ...(review.tests ?? {}) },
+              { type: 'task_tests_disputed', at: this.#clock(), taskId, runId: review.runId, dispute: reason, verdict: review.verdict, reasons: review.reasons, ...(review.tests ?? {}) },
               { type: 'run_ended', at: this.#clock(), runId, outcome: 'succeeded' },
             ]);
             if (review.verdict === 'revised') return { outcome: 'tests_revised', reason: review.reasons.join(' '), runId };
@@ -680,7 +680,7 @@ export class Orchestrator {
         step = 'acceptance';
         let tests = findTask(await this.#mustLoad(workItemId), taskId).acceptanceTests;
         if (!tests) {
-          const written = await this.#writeAcceptanceTests(project, workItemId, task, spec, checkout, base, runId, log);
+          const written = await this.#testerRun(project, workItemId, task.id, 'acceptance_tests', log, (testerRunId, testerLog) => this.#writeAcceptanceTests(project, workItemId, task, spec, checkout, base, testerRunId, testerLog), (r) => (r.tests ? 'succeeded' : 'failed'));
           cost += written.cost;
           tests = written.tests;
         }
@@ -1540,7 +1540,7 @@ export class Orchestrator {
       const contextFiles = pack.readPaths;
       const limits = { maxWallSeconds: this.#deps.stationWallSeconds ?? 900, maxSpendUsd: project.config.budgets.perTaskUsd };
       await log.write({ type: 'agent_started', agent: profile.agent, model: profile.model, limits });
-      const done = await this.#runAgent(log, { runId: `${runId}-tester`, profile, sandbox, rolePrompt: withContext(testerPrompt(project.config, contextFiles), pack), input: testerInput(spec, task), contextFiles, tools: { allow: [], deny: [] }, limits }, { project, workItemId, taskId: task.id, skills: pack.opened, knowledge: pack });
+      const done = await this.#runAgent(log, { runId, profile, sandbox, rolePrompt: withContext(testerPrompt(project.config, contextFiles), pack), input: testerInput(spec, task), contextFiles, tools: { allow: [], deny: [] }, limits }, { project, workItemId, taskId: task.id, skills: pack.opened, knowledge: pack });
       const cost = done?.total.costUsd ?? 0;
       if (done?.outcome !== 'succeeded') {
         await log.write({ type: 'acceptance_tests', files: [], note: `the tester run ${done?.outcome ?? 'ended without a result'}` });
@@ -1576,7 +1576,7 @@ export class Orchestrator {
     runId: string,
     log: RunLog,
     base: string,
-  ): Promise<{ verdict: 'revised' | 'upheld'; reasons: string[]; tests?: { files: string[]; patch: string } }> {
+  ): Promise<{ verdict: 'revised' | 'upheld'; reasons: string[]; tests?: { files: string[]; patch: string }; ok?: boolean }> {
     const tests = task.acceptanceTests!;
     const exec = (argv: string[], stdin?: string) => this.#deps.sandbox.exec(sandbox, argv, stdin === undefined ? {} : { stdin });
     const applied = await exec(['git', 'apply', '--whitespace=nowarn', '-'], tests.patch);
@@ -1587,7 +1587,7 @@ export class Orchestrator {
     const limits = { maxWallSeconds: this.#deps.stationWallSeconds ?? 900, maxSpendUsd: project.config.budgets.perTaskUsd };
     await log.write({ type: 'agent_started', agent: profile.agent, model: profile.model, limits });
     const done = await this.#runAgent(log, {
-      runId: `${runId}-test-review`,
+      runId,
       profile,
       sandbox,
       rolePrompt: withContext(testReviewPrompt(project.config, contextFiles), pack),
@@ -1613,7 +1613,36 @@ export class Orchestrator {
         : { verdict: 'revised', reasons: verdict.reasons, tests: { files, patch } };
     }
     await log.write({ type: 'tests_reviewed', verdict: result.verdict, reasons: result.reasons, files: result.tests?.files ?? [] });
-    return result;
+    return { ...result, ok: !!verdict };
+  }
+
+  /**
+   * The tester's work, in a run of its own beside the run that called for it, so it is listed,
+   * logged and costed as the tester's. The calling run's log points to it.
+   */
+  async #testerRun<T extends object>(
+    project: Project,
+    workItemId: string,
+    taskId: string,
+    what: 'acceptance_tests' | 'test_review',
+    parentLog: RunLog,
+    work: (runId: string, log: RunLog) => Promise<T>,
+    outcome: (result: T) => RunOutcome,
+  ): Promise<T & { runId: string }> {
+    const runId = this.#id('run');
+    const log = new RunLog(this.#deps.store, runId, this.#clock);
+    const profile: AgentProfile = { role: 'tester', ...resolveAgent(project.config, 'tester') };
+    await this.#emit(workItemId, [{ type: 'run_started', at: this.#clock(), runId, subjectId: taskId, station: 'verify', agentProfile: profile }]);
+    await log.write({ type: 'run_context', workItemId, taskId, station: what });
+    await parentLog.write({ type: 'tester_run', what, runId });
+    let ended: RunOutcome = 'failed';
+    try {
+      const result = await work(runId, log);
+      ended = outcome(result);
+      return { ...result, runId };
+    } finally {
+      await this.#emit(workItemId, [{ type: 'run_ended', at: this.#clock(), runId, outcome: ended }]);
+    }
   }
 
   async #specFor(task: { specId: string }): Promise<SpecDocument | undefined> {

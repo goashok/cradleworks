@@ -300,6 +300,11 @@ describe('issue flow', () => {
     expect(second.input).toContain('### The acceptance tests');
     expect(second.input).toContain('+test -f export.txt');
     expect(roles().filter((r) => r === 'tester')).toHaveLength(1);
+    // The tester works in a run of its own, listed beside the verify run that called for it.
+    const wi = (await o.getWorkItem(workItemId))!;
+    const testerRuns = wi.runs.filter((r) => r.agentProfile?.role === 'tester');
+    expect(testerRuns).toMatchObject([{ station: 'verify', subjectId: task.id, outcome: 'succeeded' }]);
+    expect(task.acceptanceTests?.runId).toBe(testerRuns[0]!.id);
   });
 
   it('gives a task to a related repository', async () => {
@@ -505,7 +510,8 @@ describe('disputed acceptance tests', () => {
     await o.runWorkItem(project, workItemId);
     tracker.addComment(ref, 'sam', '/approve');
     await o.runWorkItem(project, workItemId);
-    return (await o.getWorkItem(workItemId))!.tasks.find((t) => t.title === 'Write export')!;
+    const wi = (await o.getWorkItem(workItemId))!;
+    return Object.assign(wi.tasks.find((t) => t.title === 'Write export')!, { runs: wi.runs });
   };
 
   it('lets the tester fix a test the spec does not support, then verifies again', async () => {
@@ -515,6 +521,9 @@ describe('disputed acceptance tests', () => {
     expect(task.acceptanceTests?.patch).toContain('+test -f export.txt');
     expect(task.evidence?.checks.find((c) => c.name === 'acceptance')?.outcome).toBe('passed');
     expect(roles().filter((r) => r === 'tester')).toHaveLength(4);
+    // Writing the tests and reviewing the disputed one are each a tester run of the export task.
+    const testerRuns = task.runs.filter((r) => r.agentProfile?.role === 'tester' && r.subjectId === task.id);
+    expect(testerRuns.map((r) => r.outcome)).toEqual(['succeeded', 'succeeded']);
   });
 
   it('escalates with both sides when the tester stands by its test', async () => {
