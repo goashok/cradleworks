@@ -1,8 +1,9 @@
 // SourceControl for GitHub: git over HTTPS for working copies, the REST API for pull
 // requests. RepoRef ids are "owner/name"; PullRequestRef ids are "owner/name#number".
 
-import { existsSync, readdirSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
   AdapterError,
   type AdapterErrorCode,
@@ -12,6 +13,8 @@ import {
   type Identity,
   type MergeMethod,
   type OpenPullRequestInput,
+  type PublishedFileInput,
+  type PublishedFiles,
   type PullRequestRef,
   type PullRequestStatus,
   type RepoRef,
@@ -153,6 +156,26 @@ export class GitHubSourceControl implements SourceControl {
       throw error;
     }
     return { sha: result.sha, url: `${this.#web}/${owner}/${name}/commit/${result.sha}` };
+  }
+
+  async publishFiles(repo: RepoRef, ref: string, files: PublishedFileInput[], message: string): Promise<PublishedFiles> {
+    const { owner, name } = parseRepo(repo, 'publishFiles');
+    if (!/^refs\/factory\/[A-Za-z0-9._/-]+$/.test(ref) || ref.includes('..')) throw fail('invalid_input', 'publishFiles', `not a factory ref: ${ref}`);
+    // A commit with no parent, made in a scratch repository and pushed by hash: nothing from the
+    // project's history comes along, and no branch moves.
+    const dir = mkdtempSync(join(tmpdir(), 'cw-files-'));
+    try {
+      await this.#git(['init', '--quiet'], 'publishFiles', dir);
+      for (const f of files) copyFileSync(f.hostPath, join(dir, safeFileName(f.name)));
+      await this.#git(['add', '-A'], 'publishFiles', dir);
+      await this.#git(['commit', '--quiet', '-m', message], 'publishFiles', dir);
+      const sha = (await this.#git(['rev-parse', 'HEAD'], 'publishFiles', dir)).trim();
+      await this.#git(['push', '--quiet', '--force', `${this.#web}/${owner}/${name}.git`, `HEAD:${ref}`], 'publishFiles', dir, true);
+      const urls = Object.fromEntries(files.map((f) => [f.name, `${this.#web}/${owner}/${name}/blob/${sha}/${encodeURIComponent(safeFileName(f.name))}?raw=true`]));
+      return { commit: sha, urls };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 
   async comment(ref: PullRequestRef, body: string): Promise<CommentRef> {
@@ -314,4 +337,11 @@ function safeJson(text: string): unknown {
 
 function fail(code: AdapterErrorCode, operation: string, message: string, cause?: unknown): AdapterError {
   return new AdapterError(code, message, { adapter: ADAPTER, operation, cause });
+}
+
+/** A published file's name, kept to one plain path segment. */
+function safeFileName(name: string): string {
+  const base = name.split('/').pop() ?? name;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(base)) throw new AdapterError('invalid_input', `not a plain file name: ${name}`, { adapter: ADAPTER, operation: 'publishFiles' });
+  return base;
 }

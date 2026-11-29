@@ -13,6 +13,8 @@ import {
   type Identity,
   type MergeMethod,
   type OpenPullRequestInput,
+  type PublishedFileInput,
+  type PublishedFiles,
   type PullRequestRef,
   type PullRequestStatus,
   type RepoRef,
@@ -164,6 +166,26 @@ export class LocalGitSourceControl implements SourceControl {
       return { sha };
     } finally {
       rmSync(work, { recursive: true, force: true });
+    }
+  }
+
+  async publishFiles(repo: RepoRef, ref: string, files: PublishedFileInput[], message: string): Promise<PublishedFiles> {
+    const bare = this.#bare(repo);
+    if (!/^refs\/factory\/[A-Za-z0-9._/-]+$/.test(ref) || ref.includes('..')) throw fail('invalid_input', 'publishFiles', `not a factory ref: ${ref}`);
+    const dir = mkdtempSync(join(tmpdir(), 'cw-files-'));
+    try {
+      await this.#git(['init', '--quiet'], 'publishFiles', dir);
+      for (const f of files) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(f.name)) throw fail('invalid_input', 'publishFiles', `not a plain file name: ${f.name}`);
+        writeFileSync(join(dir, f.name), readFileSync(f.hostPath));
+      }
+      await this.#git(['add', '-A'], 'publishFiles', dir);
+      await this.#git(['commit', '--quiet', '-m', message], 'publishFiles', dir);
+      const sha = (await this.#git(['rev-parse', 'HEAD'], 'publishFiles', dir)).trim();
+      await this.#git(['push', '--quiet', '--force', pathToFileURL(bare).href, `HEAD:${ref}`], 'publishFiles', dir);
+      return { commit: sha, urls: Object.fromEntries(files.map((f) => [f.name, `${pathToFileURL(bare).href}#${sha}/${f.name}`])) };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   }
 

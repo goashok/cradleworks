@@ -19,7 +19,7 @@ import {
 import type { AgentRunRequest } from '@cradleworks/interfaces';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ProjectConfig } from '../config/types.ts';
-import { checkPlan, commandsAfter, parseFollowUps, parsePlan, parseSpecAnswer } from './issue-flow.ts';
+import { checkPlan, commandsAfter, parseFollowUps, parsePlan, parseSpecAnswer, testerPrompt } from './issue-flow.ts';
 import { Orchestrator, WorkItemRepository, type Project, type WorkProgress } from './index.ts';
 
 // Tests are the `*acceptance*.sh` scripts plus the checks in `checks/`; each must exit 0.
@@ -305,6 +305,25 @@ describe('issue flow', () => {
     const testerRuns = wi.runs.filter((r) => r.agentProfile?.role === 'tester');
     expect(testerRuns).toMatchObject([{ station: 'verify', subjectId: task.id, outcome: 'succeeded' }]);
     expect(task.acceptanceTests?.runId).toBe(testerRuns[0]!.id);
+  });
+
+  it('keeps the screenshots the tests save under a ref of their own, never on the branch', async () => {
+    const o = orchestrator({
+      planner: () => [json({ tasks: [{ ...PLAN.tasks[0], criteria: [1, 2, 3] }] })],
+      tester: () => [{ kind: 'message', text: 'Tests written.' }, write('export.acceptance.sh', 'mkdir -p shots && printf PNG > shots/criterion-1-export-file.png && test -f export.txt\n')],
+      // The builder's own run of the tests leaves a screenshot behind: it must not be committed.
+      implementer: () => [{ kind: 'message', text: 'Did it.' }, write('export.txt'), write('shots/stray.png', 'PNG')],
+    });
+    const config = { ...baseConfig, gates: { ...baseConfig.gates, specApproval: 'skipped' as const }, verify: { tester: true, screenshots: 'shots' } };
+    const shots = { ...project, config };
+    const { workItemId } = await o.receiveItem(shots, issue());
+    expect((await o.runWorkItem(shots, workItemId)).state).toBe('merged');
+    const task = (await o.getWorkItem(workItemId))!.tasks[0]!;
+    expect(task.screenshots).toMatchObject({ ref: expect.stringMatching(/^refs\/factory\/screenshots\//), shots: [{ file: 'criterion-1-export-file.png', criterion: 1, caption: 'export file', bytes: 3 }] });
+    expect(await file(bare, task.screenshots!.ref, 'criterion-1-export-file.png')).toBe('PNG');
+    await expect(file(bare, 'main', 'shots/stray.png')).rejects.toThrow();
+    await expect(file(bare, 'main', 'shots/criterion-1-export-file.png')).rejects.toThrow();
+    expect(testerPrompt(config, [])).toContain('`shots/criterion-<number>-<a-few-words>.png`');
   });
 
   it('gives a task to a related repository', async () => {

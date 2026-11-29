@@ -212,6 +212,9 @@ export function story(wi: WorkItem, wiEvents: StoredEvent[]): StoryLine[] {
       case 'task_pr_opened':
         add(`Opened a pull request for ${of(p.taskId)}.`);
         break;
+      case 'task_screenshots_captured':
+        add(`Verify kept ${(p.shots as unknown[] | undefined)?.length ?? 0} screenshot(s) the tests saved for ${of(p.taskId)}, for review.`, 'idle', String(p.runId ?? ''));
+        break;
       case 'task_acceptance_tests_written':
         add(`The tester wrote ${(p.files as unknown[] | undefined)?.length ?? 0} acceptance test file(s) for ${of(p.taskId)}, from the spec alone.`, 'idle', String(p.runId ?? ''));
         break;

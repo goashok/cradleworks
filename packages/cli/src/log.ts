@@ -92,6 +92,10 @@ export function formatEvent(event: StoredEvent, options: LogOptions = {}): strin
       ];
       return line('read', parts.join('; '));
     }
+    case 'screenshots_kept': {
+      const files = (p.files as string[] | undefined) ?? [];
+      return line('screenshots', `${files.length ? `${files.length} kept at ${String(p.ref ?? '')} (${String(p.commit ?? '').slice(0, 12)}): ${files.join(', ')}` : 'none kept'}${p.note ? `; ${String(p.note)}` : ''}`);
+    }
     case 'read_only_repo_given':
       return line('read-only', `${String(p.name ?? '')} @ ${String(p.commit ?? '').slice(0, 12)} (${Math.round(Number(p.bytes ?? 0) / 1024)} KB)`);
     case 'read_only_repo_missing':

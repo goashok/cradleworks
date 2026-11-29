@@ -215,6 +215,12 @@ function mutate(wi: WorkItem, event: WorkItemEvent): void {
       break;
     }
 
+    case 'task_screenshots_captured': {
+      const task = findTask(wi, event.taskId, fail);
+      task.screenshots = { runId: event.runId, ref: event.ref, commit: event.commit, shots: event.shots.map((s) => ({ ...s })) };
+      break;
+    }
+
     case 'task_tests_disputed': {
       const task = findTask(wi, event.taskId, fail);
       expectTaskState(task, ['building'], fail);

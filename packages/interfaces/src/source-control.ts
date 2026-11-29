@@ -73,4 +73,23 @@ export interface SourceControl {
    */
   merge(pr: PullRequestRef, options: { method: MergeMethod; expectedHeadSha: string }): Promise<CommitRef>;
   comment(pr: PullRequestRef, body: string): Promise<CommentRef>;
+  /**
+   * Stores files (screenshots from Verify, say) in a commit of their own under `ref`
+   * (`refs/factory/...`), outside every branch, replacing what was there, and gives a link a
+   * browser can show each one at. Optional: without it, the factory keeps no such files.
+   */
+  publishFiles?(repo: RepoRef, ref: string, files: PublishedFileInput[], message: string): Promise<PublishedFiles>;
+}
+
+/** A file to publish: its name in the commit, and where it is on this machine. */
+export interface PublishedFileInput {
+  name: string;
+  hostPath: string;
+}
+
+export interface PublishedFiles {
+  /** The commit that holds them. */
+  commit: string;
+  /** By name: a link a browser can show the file at. */
+  urls: Record<string, string>;
 }

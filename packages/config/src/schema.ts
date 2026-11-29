@@ -162,6 +162,11 @@ export const FACTORY_YAML: Field = {
       required: true,
       fields: {
         tester: { kind: 'boolean', required: true },
+        /** A folder, in the repository, where tests save screenshots for the person who approves the change. */
+        screenshots: {
+          kind: 'string',
+          check: (v) => (/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(v) && !v.split('/').includes('..') && !v.startsWith('.git/') && v !== '.git' ? undefined : 'a folder in the repository, such as .factory-screenshots'),
+        },
         /** Further reviewers with one focus each, keyed by name. */
         agent_checks: {
           kind: 'object',

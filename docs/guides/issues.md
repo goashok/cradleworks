@@ -236,6 +236,37 @@ reason, and judges the test against the spec:
 Set `verify.tester: false` to leave it out. Hand-written tasks from `factory submit` have no spec,
 so there is nothing for the tester to work from.
 
+## Screenshots of UI changes
+
+For a change to a user interface, the person at the change gate needs to see it, not only read the
+diff. Set a folder for screenshots:
+
+```yaml
+verify:
+  tester: true
+  screenshots: .factory-screenshots
+```
+
+The tester is then asked to make its tests save a PNG for each acceptance criterion a person can
+see, named after it: `.factory-screenshots/criterion-2-cancel-button-disabled.png`. Any test the
+project's `test` command runs may save screenshots there too. After the checks, Verify keeps every
+PNG in the folder:
+
+- in a commit of its own under `refs/factory/screenshots/<task>`, outside every branch, so merging
+  the change adds none of them;
+- in a comment on the pull request, each under its criterion;
+- on the task, for consoles to show beside the change gate.
+
+The folder is cleared before the builder's commit and before the tester's tests are taken, so a
+screenshot never becomes part of the change. Keeping them never fails Verify: if there are none,
+or they can't be kept, the run log's `screenshots` line says why. Up to 20 are kept per Verify, at
+most 5 MB each; each Verify replaces the last one's.
+
+The tests need a browser in the sandbox image, and a way to run the app there without outside
+services, for example a script that starts the development server with sample data. A browser
+testing tool and a skill that shows agents how to use it, given to the tester and implementer,
+make the screenshots dependable.
+
 ## More than one repository
 
 A change sometimes spans a service and its client. List the other repositories in

@@ -37,6 +37,8 @@ export type RunLogEntry =
   | { type: 'plan_checked'; attempt: number; problems: string[] }
   | { type: 'check_decided'; what: 'spec' | 'plan'; verdict: 'approved' | 'rejected'; reasons: string[] }
   | { type: 'acceptance_tests'; files: string[]; note?: string }
+  /** Screenshots the tests saved, and where they were kept. */
+  | { type: 'screenshots_kept'; files: string[]; ref?: string; commit?: string; note?: string }
   /** The tester's work, in its own run. */
   | { type: 'tester_run'; what: 'acceptance_tests' | 'test_review'; runId: string }
   | { type: 'budget_stopped'; reason: string }

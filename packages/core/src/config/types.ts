@@ -69,6 +69,8 @@ export interface ProjectConfig {
   verify: {
     /** Run the tester agent on work items that have a spec (from an issue). */
     tester: boolean;
+    /** A folder in the repository where tests save PNG screenshots; Verify keeps them for the person who approves. */
+    screenshots?: string;
     /** Further reviewers in Verify, each with one focus given by a skill. In file order. */
     agentChecks?: AgentCheckConfig[];
   };

@@ -99,6 +99,20 @@ export interface Task {
   acceptanceTests?: { runId: string; files: string[]; patch: string };
   /** Times the implementer's dispute of the acceptance tests was reviewed: at most once. */
   testDisputes?: number;
+  /** The screenshots from the latest Verify that saved any. */
+  screenshots?: { runId: string; ref: string; commit: string; shots: Screenshot[] };
+}
+
+/** One screenshot a test saved: `criterion-2-cancel-disabled.png` is about acceptance criterion 2. */
+export interface Screenshot {
+  file: string;
+  /** Where a browser can show it. */
+  url: string;
+  bytes: number;
+  /** The acceptance criterion it shows, by number, when its name says so. */
+  criterion?: number;
+  /** Its name in words: `cancel disabled`. */
+  caption: string;
 }
 
 /** What Verify found for one commit of a task (Build spec, section 4). */

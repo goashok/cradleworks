@@ -489,6 +489,7 @@ export class Orchestrator {
       }
 
       step = 'commit';
+      await dropScreenshots(this.#deps.sandbox, project, sandbox);
       const copy = { repo: project.repo, path: sandbox.workspacePath };
       let sha: string;
       try {
@@ -690,6 +691,13 @@ export class Orchestrator {
           await log.write({ type: 'check_ran', ...result });
           checksPassed = result.outcome !== 'failed' && result.outcome !== 'timed_out';
         }
+      }
+
+      // Screenshots the tests saved, for the person who approves: kept under a ref of their own,
+      // never on the branch. Keeping them never fails Verify.
+      if (project.config.verify.screenshots) {
+        step = 'screenshots';
+        await this.#keepScreenshots(project, workItemId, findTask(await this.#mustLoad(workItemId), taskId), sandbox, runId, attempt, log);
       }
 
       let review: ReviewResult | undefined;
@@ -1547,6 +1555,7 @@ export class Orchestrator {
         return { cost };
       }
       // Git's own files are read-only in the sandbox, so new files are diffed without the index.
+      await dropScreenshots(this.#deps.sandbox, project, sandbox);
       const names = await this.#deps.sandbox.exec(sandbox, ['sh', '-c', 'git diff --name-only; git ls-files --others --exclude-standard']);
       const patch = await this.#deps.sandbox.exec(sandbox, ['sh', '-c', 'git diff --binary; git ls-files --others --exclude-standard -z | xargs -0 -I{} git diff --binary --no-index /dev/null {}; true']);
       const files = [...new Set(names.stdout.split('\n').map((l) => l.trim()).filter(Boolean))];
@@ -1642,6 +1651,42 @@ export class Orchestrator {
       return { ...result, runId };
     } finally {
       await this.#emit(workItemId, [{ type: 'run_ended', at: this.#clock(), runId, outcome: ended }]);
+    }
+  }
+
+  async #keepScreenshots(project: Project, workItemId: string, task: Task, sandbox: SandboxHandle, runId: string, attempt: number, log: RunLog): Promise<void> {
+    const folder = project.config.verify.screenshots!;
+    try {
+      const dir = join(sandbox.workspacePath, folder);
+      const names = (() => {
+        try {
+          return readdirSync(dir).filter((n) => /^[A-Za-z0-9][A-Za-z0-9._-]*\.png$/i.test(n)).sort();
+        } catch {
+          return [];
+        }
+      })();
+      if (!names.length) {
+        await log.write({ type: 'screenshots_kept', files: [], note: `no screenshots in ${folder}/` });
+        return;
+      }
+      const publish = this.#deps.sourceControl.publishFiles?.bind(this.#deps.sourceControl);
+      if (!publish) {
+        await log.write({ type: 'screenshots_kept', files: [], note: `${this.#deps.sourceControl.id} can't keep files outside a branch` });
+        return;
+      }
+      const kept = names.map((n) => ({ name: n, hostPath: join(dir, n), bytes: statSync(join(dir, n)).size })).filter((f) => f.bytes > 0 && f.bytes <= MAX_SCREENSHOT_BYTES).slice(0, MAX_SCREENSHOTS);
+      const left = names.length - kept.length;
+      const ref = `refs/factory/screenshots/${shortId(task.id)}`;
+      const published = await publish(project.repo, ref, kept, `Screenshots from Verify of "${task.title}", attempt ${attempt}`);
+      const shots = kept.map((f) => ({ file: f.name, url: published.urls[f.name] ?? '', bytes: f.bytes, ...screenshotLabel(f.name) }));
+      await this.#emit(workItemId, [{ type: 'task_screenshots_captured', at: this.#clock(), taskId: task.id, runId, ref, commit: published.commit, shots }]);
+      await log.write({ type: 'screenshots_kept', files: kept.map((f) => f.name), ref, commit: published.commit, ...(left ? { note: `${left} left out: over ${MAX_SCREENSHOTS} files, empty, or over ${MAX_SCREENSHOT_BYTES / 1_000_000} MB` } : {}) });
+      if (task.pr) {
+        const lines = shots.map((x) => `**${x.criterion ? `Criterion ${x.criterion}: ` : ''}${x.caption}**\n\n![${x.caption}](${x.url})`);
+        await this.#deps.sourceControl.comment(task.pr, [`### Screenshots from Verify (attempt ${attempt})`, 'Saved by the tests while they ran on this change. They are kept apart from the branch, so merging adds none of them.', ...lines].join('\n\n')).catch(() => undefined);
+      }
+    } catch (error) {
+      await log.write({ type: 'screenshots_kept', files: [], note: `not kept: ${error instanceof Error ? error.message : String(error)}` });
     }
   }
 
@@ -2500,6 +2545,25 @@ async function runAcceptance(sandboxes: Sandbox, sandbox: SandboxHandle, tests: 
   } finally {
     await sandboxes.exec(sandbox, ['git', 'apply', '-R', '--whitespace=nowarn', '-'], { stdin: tests.patch }).catch(() => undefined);
   }
+}
+
+/** Screenshots a builder's or tester's own test runs saved: never part of the change or the tests. */
+async function dropScreenshots(sandboxes: Sandbox, project: Project, sandbox: SandboxHandle): Promise<void> {
+  const folder = project.config.verify.screenshots;
+  // In the sandbox, as the user that wrote them.
+  if (folder) await sandboxes.exec(sandbox, ['rm', '-rf', '--', folder]).catch(() => undefined);
+}
+
+const MAX_SCREENSHOTS = 20;
+const MAX_SCREENSHOT_BYTES = 5_000_000;
+
+/** `criterion-2-cancel-disabled.png` as criterion 2, "cancel disabled"; any other name as its words. */
+export function screenshotLabel(file: string): { criterion?: number; caption: string } {
+  const stem = file.replace(/\.png$/i, '');
+  const m = /^criterion-(\d+)(?:[-_](.*))?$/i.exec(stem);
+  const words = (t: string) => t.replace(/[-_]+/g, ' ').trim();
+  if (m) return { criterion: Number(m[1]), caption: words(m[2] ?? '') || `criterion ${m[1]}` };
+  return { caption: words(stem) || file };
 }
 
 function tail(text: string): string {

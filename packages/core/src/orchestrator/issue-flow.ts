@@ -342,6 +342,11 @@ export function testerPrompt(config: ProjectConfig, contextFiles: string[]): str
     'Assert only what the spec requires. Where it leaves a detail open (exact wording, formatting, order, extra fields, which of several valid approaches), accept any answer the spec allows; an implementer will rightly refuse to satisfy a test the spec does not support.',
     'Run your tests once before you finish. They may fail only because the feature is missing (an unknown endpoint, function or type, or a failed assertion), never because of a mistake in the test code itself, such as a wrong type, import or call of the test library.',
     'A test that searches the repository must leave out `.factory/`, where the factory keeps the spec itself.',
+    ...(config.verify?.screenshots
+      ? [
+          `A person approves this change by looking at screenshots. Where a criterion is about something a person sees (a page, a form, a message, a state of the screen), have the test save a PNG screenshot of it, at the moment the criterion holds, to \`${config.verify.screenshots}/criterion-<number>-<a-few-words>.png\` (for example \`${config.verify.screenshots}/criterion-2-cancel-button-disabled.png\`), using the criterion's number from the spec. Create the folder if it is missing. Save the screenshot before the assertion that could fail, so a failing run still shows what was there. The factory keeps them; never commit them.`,
+        ]
+      : []),
     WAITING_RULE,
     'Do not implement the feature. Finish with a one-paragraph summary of what each test checks.',
   ].join('\n');

@@ -170,7 +170,7 @@ interface RawConfig {
   budgets: { per_task_usd: number; per_user_daily_usd?: number; per_user_monthly_usd?: number; max_rework_loops: number };
   specs: 'repo' | 'factory';
   concurrency: number;
-  verify: { tester: boolean; agent_checks?: Record<string, { skill: string; blocks?: boolean; max_share?: number; agent?: string; model?: string }> };
+  verify: { tester: boolean; screenshots?: string; agent_checks?: Record<string, { skill: string; blocks?: boolean; max_share?: number; agent?: string; model?: string }> };
   related_repos: string | string[];
   issues: { close_when_done: boolean };
   protected_paths: string | string[];
@@ -247,6 +247,7 @@ function toProjectConfig(raw: RawConfig): ProjectConfig {
     concurrency: raw.concurrency,
     verify: {
       tester: raw.verify.tester,
+      ...(raw.verify.screenshots !== undefined ? { screenshots: raw.verify.screenshots.replace(/\/+$/, '') } : {}),
       agentChecks: Object.entries(raw.verify.agent_checks ?? {}).map(([name, c]) => ({
         name,
         skill: c.skill,

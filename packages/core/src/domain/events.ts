@@ -2,7 +2,7 @@
 // Agent-level events (tool calls, usage) go to each run's own stream instead.
 
 import type { AgentProfile, ExternalRef, GateName, Timestamp } from '@cradleworks/interfaces';
-import type { Evidence, GateMode, GateVerdict, RunOutcome, Station, TaskSize } from './types.ts';
+import type { Evidence, GateMode, GateVerdict, RunOutcome, Screenshot, Station, TaskSize } from './types.ts';
 
 interface Base {
   at: Timestamp;
@@ -72,6 +72,8 @@ export type WorkItemEvent =
   | (Base & { type: 'task_rework_started'; taskId: string })
   /** The tester agent wrote acceptance tests from the spec, once per task, before seeing the diff. */
   | (Base & { type: 'task_acceptance_tests_written'; taskId: string; runId: string; files: string[]; patch: string })
+  /** Screenshots the tests saved in Verify, kept under a ref of their own for the person who approves. */
+  | (Base & { type: 'task_screenshots_captured'; taskId: string; runId: string; ref: string; commit: string; shots: Screenshot[] })
   /**
    * The implementer refused to change sound code to satisfy a failing acceptance test, and the
    * tester reviewed its test against the spec: `revised` replaces the tests and verifies again,
@@ -114,6 +116,7 @@ export const WORK_ITEM_EVENT_TYPES: ReadonlySet<WorkItemEventType> = new Set<Wor
   'task_merge_conflicted',
   'task_rework_started',
   'task_acceptance_tests_written',
+  'task_screenshots_captured',
   'task_tests_disputed',
   'task_interrupted',
   'task_retry_granted',
