@@ -14,6 +14,8 @@ export interface CheckOptions {
   timeoutSeconds?: number;
   /** Variables every command runs with (`verify.test_env`). */
   env?: Record<string, string>;
+  /** Before a failed command runs a second time: restarts the related services, so it starts clean. */
+  beforeRetry?: () => Promise<void>;
 }
 
 /** Build first, then lint, test and the project's other commands, in file order. */
@@ -39,6 +41,7 @@ export async function runChecks(sandbox: Sandbox, handle: SandboxHandle, config:
     }
     let result = await runOne(sandbox, handle, name, command, timeoutSeconds, options.env);
     if (result.outcome === 'failed' && name !== 'build') {
+      await options.beforeRetry?.();
       const again = await runOne(sandbox, handle, name, command, timeoutSeconds, options.env);
       if (again.outcome === 'passed') result = { ...again, durationMs: result.durationMs + again.durationMs, flaky: true, ...(result.outputTail !== undefined ? { outputTail: result.outputTail } : {}) };
     }

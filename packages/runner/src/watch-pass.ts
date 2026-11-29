@@ -80,7 +80,7 @@ export async function runPass(target: PassTarget, options: PassOptions): Promise
     const item = await tracker.getItem(wi.source).catch(() => undefined);
     if (item?.state === 'closed') {
       const reason = 'the issue was closed';
-      await orchestrator.cancelWorkItem(wi.id, reason);
+      await orchestrator.cancelWorkItem(wi.id, reason, project);
       report({ kind: 'cancelled', workItem: wi, reason });
     }
   }

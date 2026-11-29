@@ -27,6 +27,11 @@ export function servicesNote(config: ProjectConfig): string {
       : []),
     ...(env.length ? ['The tests then run with these variables set:', ...env.map(([k, v]) => `- ${k}=${v}`)] : []),
     `Write tests that use ${services.length ? 'the running service' : 'them'} when these variables are set, and still run without them. ${services.length ? 'Nothing is started for you while you work here.' : ''}`.trim(),
+    ...(services.length
+      ? [
+          `Every test in a run talks to the same running ${services.length > 1 ? 'services' : 'service'}, so what one test changes there (a cancelled booking, an edited record) is still changed for the tests after it, the project's own tests included. Verify restarts ${services.length > 1 ? 'them' : 'it'} before your tests and before a second run, not between tests. So don't rely on data another test may have changed: put each test's data back the way the project's rules say (a reset the service offers, say), or create what the test needs itself.`,
+        ]
+      : []),
   ].join('\n');
 }
 

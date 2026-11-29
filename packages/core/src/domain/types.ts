@@ -101,6 +101,11 @@ export interface Task {
   testDisputes?: number;
   /** The screenshots from the latest Verify that saved any. */
   screenshots?: { runId: string; ref: string; commit: string; shots: Screenshot[] };
+  /**
+   * The final check of the whole feature in one repository: its branch is the work item's
+   * branch, its pull request goes from there into the base branch, and a person approves it.
+   */
+  feature?: boolean;
 }
 
 /** One screenshot a test saved: `criterion-2-cancel-disabled.png` is about acceptance criterion 2. */
@@ -232,6 +237,11 @@ export interface WorkItem {
   maxReworkLoops: number;
   /** Branch the work starts from and merges into, when not the project's default. */
   baseBranch?: string;
+  /**
+   * The work item's own branch, in each repository its tasks change: tasks merge into it, and
+   * the whole feature merges from it into the base branch once a person approves it.
+   */
+  featureBranch?: { name: string; repos: string[] };
   spec?: SpecPointer;
   /** Questions the spec agent asked; it asks one round at most. */
   specQuestions?: string[];

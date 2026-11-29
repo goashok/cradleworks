@@ -150,6 +150,37 @@ export function describeSourceControlContract(
       expect((await f.adapter.getPRStatus(pr2)).state).toBe('open');
     });
 
+    it('brings what merged into the base into a branch, or says it conflicts and leaves the branch alone', async () => {
+      const update = f.adapter.updateBranch?.bind(f.adapter);
+      if (!update) return;
+      const file = `${unique('upd')}.txt`;
+      const keeper = await pushedBranch(`${unique('keep')}.txt`);
+      expect(await update(f.repo, keeper.branch, 'main')).toEqual({ updated: false, sha: keeper.commit.sha });
+      // Made before the file lands on main, with other contents for it.
+      const rival = await pushedBranch(file, 'different\n');
+      const landed = await openedPR(file);
+      await f.adapter.merge(landed.pr, { method: 'squash', expectedHeadSha: landed.commit.sha });
+      const updated = await update(f.repo, keeper.branch, 'main');
+      expect(updated.updated).toBe(true);
+      const check = await f.adapter.clone(f.repo, cloneDir(), { ref: keeper.branch });
+      expect(existsSync(join(check.path, file))).toBe(true);
+
+      await expectAdapterError(update(f.repo, rival.branch, 'main'), 'merge_conflict');
+      const after = await f.adapter.clone(f.repo, cloneDir(), { ref: rival.branch });
+      expect(readFileSync(join(after.path, file), 'utf8')).toBe('different\n');
+    });
+
+    it('closes a pull request and deletes a branch, twice without complaint', async () => {
+      if (!f.adapter.closePR || !f.adapter.deleteBranch) return;
+      const { pr, branch } = await openedPR();
+      await f.adapter.closePR(pr);
+      await f.adapter.closePR(pr);
+      expect((await f.adapter.getPRStatus(pr)).state).toBe('closed');
+      await f.adapter.deleteBranch(f.repo, branch);
+      await f.adapter.deleteBranch(f.repo, branch);
+      await expect(f.adapter.clone(f.repo, cloneDir(), { ref: branch })).rejects.toThrow();
+    });
+
     it('reports an unknown pull request as not found', async () => {
       await expectAdapterError(f.adapter.getPRStatus(f.missingPR), 'not_found');
     });

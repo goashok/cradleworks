@@ -158,6 +158,45 @@ export class GitHubSourceControl implements SourceControl {
     return { sha: result.sha, url: `${this.#web}/${owner}/${name}/commit/${result.sha}` };
   }
 
+  async updateBranch(repo: RepoRef, branch: string, from: string): Promise<{ updated: boolean; sha: string }> {
+    const { owner, name } = parseRepo(repo, 'updateBranch');
+    const dir = mkdtempSync(join(tmpdir(), 'cw-update-'));
+    try {
+      await this.#git(['clone', '--quiet', '--branch', branch, `${this.#web}/${owner}/${name}.git`, dir], 'updateBranch', undefined, true);
+      await this.#git(['fetch', '--quiet', 'origin', `refs/heads/${from}:refs/remotes/origin/${from}`], 'updateBranch', dir, true);
+      const before = (await this.#git(['rev-parse', 'HEAD'], 'updateBranch', dir)).trim();
+      if ((await gitExitCode(['merge-base', '--is-ancestor', `origin/${from}`, 'HEAD'], { cwd: dir, identity: this.#identity })) === 0) return { updated: false, sha: before };
+      try {
+        await git(['merge', '--no-ff', '-m', `Merge ${from} into ${branch}`, `origin/${from}`], { cwd: dir, identity: this.#identity });
+      } catch (error) {
+        if (!(error instanceof GitCommandError)) throw error;
+        throw fail('merge_conflict', 'updateBranch', `${branch} conflicts with ${from}`, error);
+      }
+      await this.#git(['push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`], 'updateBranch', dir, true);
+      return { updated: true, sha: (await this.#git(['rev-parse', 'HEAD'], 'updateBranch', dir)).trim() };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  async deleteBranch(repo: RepoRef, branch: string): Promise<void> {
+    const { owner, name } = parseRepo(repo, 'deleteBranch');
+    try {
+      await this.#request('deleteBranch', 'DELETE', `/repos/${owner}/${name}/git/refs/heads/${branch.split('/').map(encodeURIComponent).join('/')}`);
+    } catch (error) {
+      // Already gone: GitHub answers 422 "Reference does not exist", or 404.
+      if (error instanceof AdapterError && (error.code === 'not_found' || /does not exist/i.test(error.message))) return;
+      throw error;
+    }
+  }
+
+  async closePR(ref: PullRequestRef): Promise<void> {
+    const { owner, name, number } = parsePR(ref, 'closePR');
+    const current = await this.#request<RawPull>('closePR', 'GET', `/repos/${owner}/${name}/pulls/${number}`);
+    if (current.state !== 'open') return;
+    await this.#request('closePR', 'PATCH', `/repos/${owner}/${name}/pulls/${number}`, { state: 'closed' });
+  }
+
   async publishFiles(repo: RepoRef, ref: string, files: PublishedFileInput[], message: string): Promise<PublishedFiles> {
     const { owner, name } = parseRepo(repo, 'publishFiles');
     if (!/^refs\/factory\/[A-Za-z0-9._/-]+$/.test(ref) || ref.includes('..')) throw fail('invalid_input', 'publishFiles', `not a factory ref: ${ref}`);

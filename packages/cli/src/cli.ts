@@ -764,13 +764,31 @@ async function cancel(args: string[], io: CliEnv): Promise<number> {
   const store = await openStore(io.env, factoryHome(io));
   try {
     const { wi } = await findTarget(new WorkItemRepository(store), store, id);
+    const reason = values.reason?.trim() || 'cancelled by a person';
+    // Its tasks merged only into its own branch: close what is open and delete that branch, from
+    // the project's folder, where the factory can reach its repositories.
+    const ctx = wi.featureBranch ? await openProject(io).catch(() => undefined) : undefined;
+    if (wi.featureBranch && ctx) {
+      await store.close();
+      try {
+        await ctx.orchestrator.cancelWorkItem(wi.id, reason, ctx.project);
+      } finally {
+        await ctx.store.close();
+      }
+      io.stdout(`Cancelled ${wi.id}. Closed its open pull requests and deleted \`${wi.featureBranch.name}\`; nothing of it reached the base branch.\n`);
+      return 0;
+    }
     const repo = new WorkItemRepository(store);
     const latest = (await repo.load(wi.id))!;
-    await repo.append(latest, [{ type: 'work_item_cancelled', at: new Date().toISOString(), reason: values.reason?.trim() || 'cancelled by a person' }]);
-    io.stdout(`Cancelled ${wi.id}. Its pull requests stay open; close them on the forge if you want.\n`);
+    await repo.append(latest, [{ type: 'work_item_cancelled', at: new Date().toISOString(), reason }]);
+    io.stdout(
+      wi.featureBranch
+        ? `Cancelled ${wi.id}. Run this in the project's folder to also close its pull requests and delete \`${wi.featureBranch.name}\`; nothing of it reached the base branch.\n`
+        : `Cancelled ${wi.id}. Its pull requests stay open; close them on the forge if you want.\n`,
+    );
     return 0;
   } finally {
-    await store.close();
+    await store.close().catch(() => undefined);
   }
 }
 

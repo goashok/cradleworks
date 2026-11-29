@@ -176,3 +176,25 @@ describe('errors', () => {
     expect(error.message).not.toContain('tok_secret_123');
   });
 });
+
+describe('deleteBranch and closePR', () => {
+  const repo = { id: 'acme/shop', url: '' };
+
+  it('deletes the ref, each part of the name escaped, and takes a branch already gone as done', async () => {
+    const { scm, calls } = fakeGitHub({ 'DELETE /repos/acme/shop/git/refs/heads/factory/wi-1': { status: 200 } });
+    await scm.deleteBranch(repo, 'factory/wi-1');
+    expect(calls[0]).toMatchObject({ method: 'DELETE', url: 'https://api.github.com/repos/acme/shop/git/refs/heads/factory/wi-1' });
+    const gone = fakeGitHub({ 'DELETE /repos/acme/shop/git/refs/heads/factory/wi-1': { status: 422, body: { message: 'Reference does not exist' } } });
+    await gone.scm.deleteBranch(repo, 'factory/wi-1');
+    await fakeGitHub({}).scm.deleteBranch(repo, 'factory/wi-1');
+  });
+
+  it('closes an open pull request and leaves a closed one alone', async () => {
+    const open = fakeGitHub({ 'GET /repos/acme/shop/pulls/7': { body: { state: 'open' } }, 'PATCH /repos/acme/shop/pulls/7': { body: {} } });
+    await open.scm.closePR(pr);
+    expect(open.calls.at(-1)).toMatchObject({ method: 'PATCH', body: { state: 'closed' } });
+    const closed = fakeGitHub({ 'GET /repos/acme/shop/pulls/7': { body: { state: 'closed' } } });
+    await closed.scm.closePR(pr);
+    expect(closed.calls.map((c) => c.method)).toEqual(['GET']);
+  });
+});

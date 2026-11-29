@@ -332,6 +332,35 @@ function mutate(wi: WorkItem, event: WorkItemEvent): void {
       wi.endReason = event.reason;
       return;
 
+    case 'work_item_branched': {
+      expectState(wi, ['in_progress'], fail);
+      if (wi.featureBranch) fail(`work item already has branch ${wi.featureBranch.name}`);
+      if (wi.tasks.some((t) => t.state !== 'queued')) fail('a work item is branched before any task starts');
+      wi.featureBranch = { name: event.branch, repos: [...event.repos] };
+      return;
+    }
+
+    case 'feature_check_started': {
+      expectState(wi, ['in_progress'], fail);
+      if (!wi.featureBranch) fail('a feature check needs the work item\'s own branch');
+      if (wi.tasks.some((t) => t.feature)) fail('the feature check has already started');
+      const open = wi.tasks.filter((t) => t.state !== 'merged' && t.state !== 'cancelled');
+      if (open.length) fail(`tasks still open: ${open.map((t) => t.id).join(', ')}`);
+      if (event.tasks.length === 0) fail('a feature check needs at least one repository');
+      const specId = wi.spec?.specId ?? fail('no approved spec');
+      for (const f of event.tasks) {
+        const task = newTask(f.taskId, specId, f.title, f.dependsOn, 'medium', f.description, f.repo);
+        task.state = 'verifying';
+        task.branch = f.branch;
+        task.pr = f.pr;
+        task.feature = true;
+        if (f.acceptanceTests) task.acceptanceTests = { ...f.acceptanceTests, files: [...f.acceptanceTests.files] };
+        if (f.protectedPaths?.length) task.protectedPaths = [...f.protectedPaths];
+        wi.tasks.push(task);
+      }
+      break;
+    }
+
     case 'work_item_cancelled':
       wi.state = 'cancelled';
       wi.endReason = event.reason;
@@ -346,7 +375,7 @@ function mutate(wi: WorkItem, event: WorkItemEvent): void {
 
   // Every task-level event lands here: the work item's state follows its tasks.
   expectState(wi, ['in_progress', 'awaiting_change_approval'], fail);
-  wi.state = rollUp(wi.tasks);
+  wi.state = rollUp(wi);
 }
 
 function decideGate(
@@ -408,7 +437,7 @@ function decideGate(
         task.state = 'rework';
         task.changeApproved = false;
       }
-      wi.state = rollUp(wi.tasks);
+      wi.state = rollUp(wi);
       return;
     }
   }
@@ -428,9 +457,10 @@ function endRun(
 }
 
 /** in_progress while any task can still move on its own; awaiting approval when all are at the gate. */
-function rollUp(tasks: Task[]): WorkItemState {
-  const live = tasks.filter((t) => t.state !== 'cancelled');
-  if (live.length > 0 && live.every((t) => t.state === 'merged')) return 'merged';
+function rollUp(wi: WorkItem): WorkItemState {
+  const live = wi.tasks.filter((t) => t.state !== 'cancelled');
+  // With a branch of its own, the work item is done only once the whole feature has merged.
+  if (live.length > 0 && live.every((t) => t.state === 'merged')) return wi.featureBranch && !live.some((t) => t.feature) ? 'in_progress' : 'merged';
   const open = live.filter((t) => t.state !== 'merged');
   if (open.length > 0 && open.every((t) => t.state === 'ready' && !t.changeApproved)) return 'awaiting_change_approval';
   return 'in_progress';

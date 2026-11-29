@@ -24,9 +24,14 @@ issue thread is where you see what happened and where you decide.
  for each task, in parallel up to `concurrency`, a task starting only once the tasks it
  depends on have merged:
      Build → Verify (checks, CI, reviewer, and the tester's acceptance tests) → change gate → merge
+     (with several tasks: the reviewer decides, and they merge into the work item's own branch)
    │
    ▼
- "Done: 3 pull requests merged" on the issue
+ with several tasks: the whole feature checked together, then decided once at the change
+ gate (by you, by default), and merged into the base branch, one repository at a time
+   │
+   ▼
+ "Done" on the issue
 ```
 
 ## Set it up
@@ -134,6 +139,46 @@ When a task passes Verify and the change gate is `human`, the issue says so with
 Approve it on the PR (or `factory approve <task>`), and merge it yourself or with
 `factory approve <task> --merge`. The next pass of `watch` sees the merge and starts the tasks
 that were waiting for it.
+
+That is how a plan of **one task** goes. A plan of several works on a branch of its own, so
+nothing reaches the base branch half done; see the next section.
+
+### Work of several tasks: a branch of its own
+
+When the plan has more than one task, the factory makes a branch for the work item,
+`factory/wi-<id>`, from the base branch in every repository the tasks change, before the first
+task starts. Then:
+
+1. **Each task's pull request goes into that branch**, not the base. It merges there as soon as
+   Verify passes, the reviewer's verdict standing in for a person; a task that depends on it
+   starts from the branch with it merged. Nothing is in the base branch yet.
+2. **When every task has merged, the whole feature is checked.** The factory merges in whatever
+   the base branch gained meanwhile, opens one pull request per repository from the work item's
+   branch into the base, and verifies each: the project's checks, every task's acceptance tests
+   run together, screenshots, and the reviewer reading the whole change against the spec. If it
+   fails, the implementer fixes it on the work item's branch, and it's checked again.
+3. **The change gate decides once, for the whole feature**, by the `change_approval` of the
+   repository the issue is in. With `human`, the default, you approve it: in the console, with
+   `factory approve <task>` on any of those pull requests' tasks, or with an approving review on
+   any of them from someone with write access to the issue's repository. Requesting changes on
+   one sends it back to be fixed. With `ai`, the reviewer's verdict on each counts, and the work
+   goes from issue to merge on its own.
+4. **It merges once every repository's check has passed and been approved, one repository at a
+   time, in plan order** (a service before the client that uses it), as a merge commit, so each
+   task's commit stays in the history. The work item's branch is
+   then deleted. If the base branch moved since the check, its new commits are merged in and the
+   feature is checked again first, then waits for your approval again. If they conflict, the work
+   item stops for a person: merge the base into the branch by hand, then reply `/retry`.
+
+Cancelling the work item (`factory cancel`, or closing the issue) closes its open pull requests
+and deletes its branch; the base branch never had any of it.
+
+If any task changed files the gates always keep for a person, such as `.factory/` or
+`CODEOWNERS`, a person decides on the whole feature, whatever `change_approval` says, and merges
+that repository's pull request themselves.
+
+This needs a source control the factory can keep such a branch with, which GitHub and the local
+git used for tests are. With another, every task merges into the base branch as it passes.
 
 **Done.** When every task has merged, the factory comments `Done: 3 pull requests merged` with
 the list, and anything left for a person, and labels the issue `factory:merged`. That happens
@@ -286,8 +331,9 @@ appears in this issue's plan and progress.
 Open it in the repository whose `related_repos` lists the others, and run `factory watch` there.
 The issue is only ever watched in the repository where it was opened, so the spec, its approval
 and the progress all stay on that one issue. `/approve` on the spec counts from people with write
-access to that repository; each task's pull request is still approved under its own repository's
-change gate, by that repository's people.
+access to that repository. With a single task, its pull request is approved under its own
+repository's change gate, by that repository's people. With several, you approve the whole
+feature once, across every repository, as above.
 
 `related_repos` works one way: if the service lists the client, an issue in the service can give
 tasks to the client, not the other way round. Two common setups:
@@ -331,15 +377,21 @@ verify:
     VITE_API_URL: http://127.0.0.1:3000
 ```
 
-When the front end's task is verified, Verify clones the API from its default branch as it is
-then, starts it beside the front end in the same sandbox, waits until `ready` answers, and runs
+When the front end's task is verified, Verify clones the API from the work item's branch there
+(or, with no such branch, from its default branch) as it is then, starts it beside the front end in the same sandbox, waits until `ready` answers, and runs
 the front end's checks and the tester's acceptance tests with `test_env` set. The API is started
-again before the acceptance tests, so they start from a fresh one, and stopped when the tests are
-done.
+again before the acceptance tests and before any second run of a failed check, so each starts
+from a fresh one, and stopped when the tests are done.
+
+Every test in one run shares that running API: what one test changes there, such as a cancelled
+booking, is still changed for the tests after it. Give the service a way to put its sample data
+back (a reset endpoint that only its local mode has, say), and have the project's tests call it
+before each test. The implementer and tester are told about this.
 
 So the API under test always has this work item's change to it: a front-end task that uses a new
-endpoint depends on the API task, starts only after that merges, and is tested against the commit
-it merged as. The API's code never comes from the sandbox image. The image may hold the API's
+endpoint depends on the API task, starts only after that merges into the work item's branch, and
+is tested against that branch. The whole feature's final check starts the API from there too, so
+both sides are tested together before either reaches the base branch. The API's code never comes from the sandbox image. The image may hold the API's
 dependencies, to save downloading them; a dependency the change added is downloaded by the
 `setup` command, if `sandbox.network.allow` lists the package registry.
 
@@ -355,11 +407,9 @@ reach, whatever `sandbox.network` says.
 ### What it doesn't do yet
 
 - A repository's Verify runs only its own build and tests, plus the services it lists in
-  `verify.services`. A service runs at its merged state, so a front end is tested against an API
-  change only after that change merged; a mismatch found then sends the front end back, and the
-  API change stays merged.
-- Tasks merge one at a time. If the service's change merges and the client's task then escalates,
-  the service's change stays merged; nothing rolls it back.
+  `verify.services`.
+- A plan of one task, or a source control that can't keep a branch per work item, merges each
+  task into the base branch as it passes, with nothing rolled back if a later task escalates.
 - Every repository must be a checkout on the machine that runs the factory.
 
 ## Working from another branch

@@ -296,6 +296,46 @@ describe('rework and escalation', () => {
   });
 });
 
+describe("a work item's own branch", () => {
+  const branched = ev({ type: 'work_item_branched', branch: 'factory/wi-1', repos: ['proj_1'] });
+  const bothMerged = (): WorkItemEvent[] => [
+    ...planned(),
+    branched,
+    ...toReady('t1'),
+    gate('change_approval', 't1'),
+    ev({ type: 'task_merged', taskId: 't1', sha: 'abc' }),
+    ...toReady('t2'),
+    gate('change_approval', 't2'),
+    ev({ type: 'task_merged', taskId: 't2', sha: 'def' }),
+  ];
+  const featureCheck = ev({
+    type: 'feature_check_started',
+    tasks: [{ taskId: 'f1', title: 'The whole feature in proj_1', description: 'All of it.', branch: 'factory/wi-1', pr: { id: 'pr-f1', url: 'https://scm.example/pr/f1' }, dependsOn: [] }],
+  });
+
+  it('is made only before any task starts', () => {
+    expect(build([...planned(), branched]).featureBranch).toEqual({ name: 'factory/wi-1', repos: ['proj_1'] });
+    expectIllegal(build([...planned(), ...toReady('t1')]), branched, /before any task starts/);
+  });
+
+  it('is not done when every task has merged, but once the whole feature has', () => {
+    let wi = build(bothMerged());
+    expect(wi.state).toBe('in_progress');
+    wi = build([...bothMerged(), featureCheck]);
+    expect(task(wi, 'f1')).toMatchObject({ state: 'verifying', feature: true, branch: 'factory/wi-1' });
+    wi = build([...bothMerged(), featureCheck, ev({ type: 'task_verified', taskId: 'f1', verdict: 'pass', reason: 'ok' })]);
+    expect(wi.state).toBe('awaiting_change_approval');
+    wi = build([...bothMerged(), featureCheck, ev({ type: 'task_verified', taskId: 'f1', verdict: 'pass', reason: 'ok' }), gate('change_approval', 'f1'), ev({ type: 'task_merged', taskId: 'f1', sha: 'fff' })]);
+    expect(wi.state).toBe('merged');
+  });
+
+  it('starts the feature check only once, after every task has merged', () => {
+    expectIllegal(build([...planned(), branched, ...toReady('t1')]), featureCheck, /tasks still open/);
+    expectIllegal(build([...bothMerged(), featureCheck]), featureCheck, /already started/);
+    expectIllegal(build([...planned(), ...toReady('t1'), gate('change_approval', 't1'), ev({ type: 'task_merged', taskId: 't1', sha: 'abc' })]), featureCheck, /own branch/);
+  });
+});
+
 describe('budgets', () => {
   it('stops a task and resumes it where it was when extended', () => {
     const wi = build([

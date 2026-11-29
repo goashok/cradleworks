@@ -115,11 +115,14 @@ The branch is always `factory/task-<8 chars>`.
 
 Passes a `ready` task through the change gate as you. Given a work item waiting at the spec or
 plan gate, it approves the spec or plan instead, the same as `/approve` on the issue, and
-`factory watch` carries on from there.
+`factory watch` carries on from there. Given the final check of a work item with several tasks
+(`The whole feature in <repo>`), it approves the whole feature, every repository's check at once,
+and merges each into its base branch in plan order; it's refused while any of them is still
+being checked.
 
 | Option | Meaning |
 | --- | --- |
-| `--merge` | Also squash-merge it. Refused if the PR's head has moved since Verify passed it. |
+| `--merge` | Also merge it: a squash merge for a task, a merge commit for the whole feature. Refused if the PR's head has moved since Verify passed it. |
 | `--reason <text>` | Stored with the decision. |
 
 ## `factory reject <id> --reason <text>`
@@ -156,7 +159,7 @@ work item of the project. It doesn't start any runs.
 
 ## `factory cancel <id>`
 
-Cancels the work item. Its pull requests stay open. `--reason` is stored.
+Cancels the work item. `--reason` is stored. A work item with a branch of its own (a plan of several tasks) has its open pull requests closed and that branch deleted; otherwise its pull requests stay open.
 
 ## `factory verify <task-id>`
 

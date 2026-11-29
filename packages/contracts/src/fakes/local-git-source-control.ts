@@ -199,6 +199,39 @@ export class LocalGitSourceControl implements SourceControl {
     return { id: `${bare}#comment-${id}`, url: `${pathToFileURL(bare).href}#comment-${id}` };
   }
 
+  async updateBranch(repo: RepoRef, branch: string, from: string): Promise<{ updated: boolean; sha: string }> {
+    const bare = this.#bare(repo);
+    const work = mkdtempSync(join(tmpdir(), 'cw-update-'));
+    try {
+      await this.#git(['clone', '--quiet', '--branch', branch, pathToFileURL(bare).href, work], 'updateBranch');
+      const before = (await this.#git(['rev-parse', 'HEAD'], 'updateBranch', work)).trim();
+      if ((await gitStatus(['merge-base', '--is-ancestor', `origin/${from}`, 'HEAD'], work)) === 0) return { updated: false, sha: before };
+      try {
+        await git(['merge', '--no-ff', '-m', `Merge ${from} into ${branch}`, `origin/${from}`], work);
+      } catch (error) {
+        throw fail('merge_conflict', 'updateBranch', `${branch} conflicts with ${from}`, error);
+      }
+      await this.#git(['push', '--quiet', 'origin', `HEAD:refs/heads/${branch}`], 'updateBranch', work);
+      return { updated: true, sha: (await this.#git(['rev-parse', 'HEAD'], 'updateBranch', work)).trim() };
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
+
+  async deleteBranch(repo: RepoRef, branch: string): Promise<void> {
+    const bare = this.#bare(repo);
+    if ((await this.#remoteSha(bare, branch)) === undefined) return;
+    await this.#git(['--git-dir', bare, 'update-ref', '-d', `refs/heads/${branch}`], 'deleteBranch');
+  }
+
+  async closePR(pr: PullRequestRef): Promise<void> {
+    const { bare, stored } = this.#find(pr, 'closePR');
+    if (stored.state !== 'open') return;
+    const prs = readPRs(bare);
+    prs.find((p) => p.number === stored.number)!.state = 'closed';
+    writePRs(bare, prs);
+  }
+
   /** Test helper: records a review, as a person would in a hosted system. */
   addReview(pr: PullRequestRef, review: Review): void {
     const { bare, stored } = this.#find(pr, 'addReview');

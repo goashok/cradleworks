@@ -21,6 +21,23 @@ export interface PlannedTask {
   uses?: string[];
 }
 
+/** The final check of the whole feature in one repository, added once every task has merged. */
+export interface FeatureTask {
+  taskId: string;
+  title: string;
+  description: string;
+  /** Project, when it isn't the work item's own. */
+  repo?: string;
+  branch: string;
+  pr: ExternalRef;
+  /** The feature tasks of repositories that merge before this one. */
+  dependsOn: string[];
+  /** Every task's acceptance tests in this repository, run together. */
+  acceptanceTests?: { runId: string; files: string[]; patch: string };
+  /** Protected files the tasks changed: the feature then waits for a person to merge it. */
+  protectedPaths?: string[];
+}
+
 export type WorkItemEvent =
   | (Base & {
       type: 'work_item_received';
@@ -95,7 +112,9 @@ export type WorkItemEvent =
   | (Base & { type: 'work_item_blocked'; reason: string })
   | (Base & { type: 'work_item_unblocked' })
   | (Base & { type: 'work_item_failed'; reason: string })
-  | (Base & { type: 'work_item_cancelled'; reason: string });
+  | (Base & { type: 'work_item_cancelled'; reason: string })
+  | (Base & { type: 'work_item_branched'; branch: string; repos: string[] })
+  | (Base & { type: 'feature_check_started'; tasks: FeatureTask[] });
 
 export type WorkItemEventType = WorkItemEvent['type'];
 
@@ -132,4 +151,6 @@ export const WORK_ITEM_EVENT_TYPES: ReadonlySet<WorkItemEventType> = new Set<Wor
   'work_item_unblocked',
   'work_item_failed',
   'work_item_cancelled',
+  'work_item_branched',
+  'feature_check_started',
 ]);

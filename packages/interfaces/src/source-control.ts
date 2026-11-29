@@ -74,6 +74,18 @@ export interface SourceControl {
   merge(pr: PullRequestRef, options: { method: MergeMethod; expectedHeadSha: string }): Promise<CommitRef>;
   comment(pr: PullRequestRef, body: string): Promise<CommentRef>;
   /**
+   * Merges `from` into `branch` on the remote: for a branch that collects several changes
+   * before they reach `from`, to bring in what `from` gained since. Answers whether anything was
+   * merged and the branch's head after. With AdapterError `merge_conflict` if the two conflict;
+   * the branch is then left as it was. Optional, with `deleteBranch`: without both, every task
+   * merges into the base branch directly.
+   */
+  updateBranch?(repo: RepoRef, branch: string, from: string): Promise<{ updated: boolean; sha: string }>;
+  /** Deletes a branch on the remote; one that is already gone is not an error. */
+  deleteBranch?(repo: RepoRef, branch: string): Promise<void>;
+  /** Closes a pull request without merging it; one already closed or merged is left alone. */
+  closePR?(pr: PullRequestRef): Promise<void>;
+  /**
    * Stores files (screenshots from Verify, say) in a commit of their own under `ref`
    * (`refs/factory/...`), outside every branch, replacing what was there, and gives a link a
    * browser can show each one at. Optional: without it, the factory keeps no such files.

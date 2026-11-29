@@ -35,7 +35,7 @@ import {
   type WorkingCopy,
 } from '@cradleworks/interfaces';
 import { resolveAgent, type AgentCheckConfig, type ProjectConfig } from '../config/types.ts';
-import type { WorkItemEvent } from '../domain/events.ts';
+import type { FeatureTask, WorkItemEvent } from '../domain/events.ts';
 import { newId, type IdKind } from '../domain/ids.ts';
 import { TERMINAL_WORK_ITEM_STATES, type AgentCheckResult, type CheckResult, type CiResult, type Evidence, type GateMode, type ReviewResult, type RunOutcome, type Station, type Task, type TaskState, type VerifyVerdict, type WorkItem, type WorkItemState } from '../domain/types.ts';
 import { DEFAULT_CONTEXT_BUDGET_BYTES, matchRules, promptAdditionPath, type ContextFile } from './context-pack.ts';
@@ -238,6 +238,21 @@ export type Progress =
  * Thrown by `mergeTask` when the change conflicts with what has merged into its base since it
  * was built. The task has already been sent back (or escalated, past its rework limit).
  */
+/**
+ * The whole feature didn't merge: its base had moved, so it is being checked again with the base
+ * merged in (`recheck`), or the two conflict and the work item waits for a person.
+ */
+export class FeatureHeldError extends Error {
+  readonly taskId: string;
+  readonly recheck: boolean;
+  constructor(taskId: string, reason: string, recheck: boolean) {
+    super(reason);
+    this.name = 'FeatureHeldError';
+    this.taskId = taskId;
+    this.recheck = recheck;
+  }
+}
+
 export class MergeConflictError extends Error {
   readonly taskId: string;
   constructor(taskId: string, reason: string) {
@@ -353,7 +368,7 @@ export class Orchestrator {
         }
         case 'ready': {
           if (!task.changeApproved) {
-            const mode = gateMode(project, task);
+            const mode = gateMode(project, task, wi, given);
             if (mode === 'human') {
               onProgress({ kind: 'gate', verdict: 'waiting', mode });
               return outcomeOf(task, true);
@@ -367,11 +382,16 @@ export class Orchestrator {
             onProgress({ kind: 'gate', verdict: 'approved', mode });
             continue;
           }
-          if (!autoMerges(project, task)) return outcomeOf(task, false);
+          if (!autoMerges(project, task, wi) || mergesAfterOthers(wi, task)) return outcomeOf(task, false);
           try {
             const sha = await this.mergeTask(given, workItemId, taskId);
             onProgress({ kind: 'merged', sha });
           } catch (error) {
+            if (error instanceof FeatureHeldError) {
+              onProgress({ kind: 'merge_conflict', reason: error.message });
+              if (error.recheck) continue;
+              return outcomeOf(findTask(await this.#mustLoad(workItemId), taskId), false);
+            }
             if (!(error instanceof MergeConflictError)) throw error;
             onProgress({ kind: 'merge_conflict', reason: error.message });
           }
@@ -682,7 +702,7 @@ export class Orchestrator {
           sandbox,
           wanted.map((s) => {
             const p = known.find((k) => k.config.project === s.repo) ?? fail(`verify.services: ${s.repo} is not a related repository of ${project.config.project}`);
-            return { config: s, repo: p.repo, ref: baseFor(p, wi, task) };
+            return { config: s, repo: p.repo, ref: serviceRef(p, wi) };
           }),
         );
         await log.write({ type: 'services_started', services: services.runs.map(({ outputTail: _, ...r }) => r) });
@@ -690,7 +710,8 @@ export class Orchestrator {
       const testEnv = project.config.verify.testEnv;
 
       step = 'checks';
-      const checks = await runChecks(this.#deps.sandbox, sandbox, judged.config, { timeoutSeconds: this.#deps.checkTimeoutSeconds ?? 1200, ...(testEnv ? { env: testEnv } : {}) });
+      const restart = services ? () => services!.restart() : undefined;
+      const checks = await runChecks(this.#deps.sandbox, sandbox, judged.config, { timeoutSeconds: this.#deps.checkTimeoutSeconds ?? 1200, ...(testEnv ? { env: testEnv } : {}), ...(restart ? { beforeRetry: restart } : {}) });
       for (const c of checks) await log.write({ type: 'check_ran', ...c });
       let checksPassed = checks.every((c) => c.outcome === 'passed' || c.outcome === 'skipped');
 
@@ -707,7 +728,7 @@ export class Orchestrator {
         if (tests && tests.files.length > 0) {
           // A fresh start, so the tester's tests don't see what the project's own tests left behind.
           if (services) await services.restart();
-          const result = await runAcceptance(this.#deps.sandbox, sandbox, tests, project.config.stack.commands.test, this.#deps.checkTimeoutSeconds ?? 1200, testEnv);
+          const result = await runAcceptance(this.#deps.sandbox, sandbox, tests, project.config.stack.commands.test, this.#deps.checkTimeoutSeconds ?? 1200, testEnv, restart);
           checks.push(result);
           await log.write({ type: 'check_ran', ...result });
           checksPassed = result.outcome !== 'failed' && result.outcome !== 'timed_out';
@@ -1224,19 +1245,109 @@ export class Orchestrator {
   async #runTasks(project: Project, workItemId: string, onProgress: (p: WorkProgress) => void): Promise<string> {
     const running = new Map<string, Promise<void>>();
     const started = new Set<string>();
+    // The whole feature's check in one repository stops, approved, to wait for the others; it may
+    // start again in this pass to merge once they're approved, a bounded number of times.
+    const again = new Map<string, number>();
+    const release = async (taskId: string) => {
+      const t = (await this.#mustLoad(workItemId)).tasks.find((x) => x.id === taskId);
+      const n = again.get(taskId) ?? 0;
+      if (t?.feature && t.state === 'ready' && t.changeApproved && n < 3) {
+        again.set(taskId, n + 1);
+        started.delete(taskId);
+      }
+    };
     for (;;) {
-      const wi = await this.#mustLoad(workItemId);
+      let wi = await this.#mustLoad(workItemId);
       if (TERMINAL_WORK_ITEM_STATES.has(wi.state) || wi.state === 'blocked') break;
+      if (running.size === 0 && wantsFeatureBranch(this.#deps.sourceControl, wi)) wi = await this.#branchWorkItem(project, wi);
+      if (running.size === 0 && featureCheckDue(wi)) {
+        wi = await this.#startFeatureCheck(project, wi);
+        if (wi.state === 'blocked') break;
+      }
       for (const task of wi.tasks) {
-        if (started.has(task.id) || !canMove(wi, task, projectFor(project, task))) continue;
+        if (started.has(task.id) || !canMove(wi, task, projectFor(project, task), project)) continue;
         started.add(task.id);
-        const run = this.#withSlot(project.config.project, project.config.concurrency, () => this.#runOneTask(project, wi, task, onProgress)).finally(() => running.delete(task.id));
+        const run = this.#withSlot(project.config.project, project.config.concurrency, () => this.#runOneTask(project, wi, task, onProgress))
+          .then(() => release(task.id))
+          .finally(() => running.delete(task.id));
         running.set(task.id, run);
       }
       if (running.size === 0) break;
       await Promise.race(running.values());
     }
     return waitingSummary(await this.#mustLoad(workItemId));
+  }
+
+  /**
+   * Gives a work item of several tasks a branch of its own in every repository they change, made
+   * from the base before any task starts: the tasks merge there, and nothing reaches the base
+   * until a person approves the whole feature.
+   */
+  async #branchWorkItem(project: Project, wi: WorkItem): Promise<WorkItem> {
+    const name = `factory/${shortId(wi.id)}`;
+    const repos = reposInPlanOrder(wi);
+    for (const repo of repos) {
+      const p = projectNamed(project, repo);
+      const base = wi.baseBranch ?? p.baseBranch ?? 'main';
+      const dir = join(this.#deps.workRoot, shortId(wi.id), `branch-${repo.replace(/[^A-Za-z0-9._-]/g, '_')}-${shortId(this.#id('run'))}`);
+      mkdirSync(dir, { recursive: true });
+      try {
+        const copy = await this.#deps.sourceControl.clone(p.repo, join(dir, 'source'), { ref: base, depth: 1 });
+        await this.#deps.sourceControl.createBranch(copy, name);
+        // No task has used it yet: a branch left by an earlier try is started again from the base.
+        await this.#deps.sourceControl.push(copy, name, { replace: true });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    const after = await this.#emit(wi.id, [{ type: 'work_item_branched', at: this.#clock(), branch: name, repos }]);
+    if (fromTracker(wi)) {
+      const where = repos.length > 1 ? `in ${repos.map((r) => `\`${r}\``).join(' and ')}` : '';
+      await this.#say(wi.source, `The ${wi.tasks.length} tasks merge into the branch \`${name}\`${where ? ` ${where}` : ''}, each once its checks and the reviewer pass. When all have merged, the whole feature is checked together, and you approve it once before anything reaches ${wi.baseBranch ?? project.baseBranch ?? 'main'}.`).catch(() => undefined);
+    }
+    return after;
+  }
+
+  /**
+   * Every task has merged into the work item's branch: opens one pull request per repository from
+   * there into the base, bringing in what the base gained first, and starts the final check of the
+   * whole feature in each. A conflict with the base waits for a person.
+   */
+  async #startFeatureCheck(project: Project, wi: WorkItem): Promise<WorkItem> {
+    const own = wi.featureBranch ?? fail('no branch of its own');
+    const done = wi.tasks.filter((t) => t.state === 'merged');
+    const features: FeatureTask[] = [];
+    for (const repo of reposInPlanOrder(wi).filter((r) => done.some((t) => (t.repo ?? wi.projectId) === r))) {
+      const p = projectNamed(project, repo);
+      const base = wi.baseBranch ?? p.baseBranch ?? 'main';
+      try {
+        await this.#deps.sourceControl.updateBranch?.(p.repo, own.name, base);
+      } catch (error) {
+        if (!(error instanceof AdapterError) || error.code !== 'merge_conflict') throw error;
+        await this.#hold(wi, `\`${own.name}\` in ${repo} conflicts with what has merged into ${base} since the work started: merge ${base} into it by hand`);
+        return this.#mustLoad(wi.id);
+      }
+      const tasks = done.filter((t) => (t.repo ?? wi.projectId) === repo);
+      const pr = await this.#deps.sourceControl.openPR({ repo: p.repo, head: own.name, base, title: wi.title, body: featurePrBody(wi, tasks, base) });
+      const tests = tasks.map((t) => t.acceptanceTests).filter((t): t is NonNullable<Task['acceptanceTests']> => !!t && t.files.length > 0);
+      const protectedPaths = [...new Set(tasks.flatMap((t) => t.protectedPaths ?? []))].sort();
+      features.push({
+        taskId: this.#id('task'),
+        title: `The whole feature in ${repo}`,
+        description: featureDescription(wi, tasks, own.name, base),
+        ...(repo !== wi.projectId ? { repo } : {}),
+        branch: own.name,
+        pr,
+        dependsOn: features.map((f) => f.taskId),
+        ...(tests.length ? { acceptanceTests: { runId: tests.map((t) => t.runId).join(','), files: tests.flatMap((t) => t.files), patch: tests.map((t) => t.patch.replace(/\n?$/, '\n')).join('') } } : {}),
+        ...(protectedPaths.length ? { protectedPaths } : {}),
+      });
+    }
+    const after = await this.#emit(wi.id, [{ type: 'feature_check_started', at: this.#clock(), tasks: features }]);
+    if (fromTracker(wi)) {
+      await this.#say(wi.source, `Every task has merged into \`${own.name}\`. Checking the whole feature before it reaches the base branch:\n\n${features.map((f) => `- ${f.title}: ${f.pr.url}`).join('\n')}`).catch(() => undefined);
+    }
+    return after;
   }
 
   async #runOneTask(project: Project, wi: WorkItem, task: Task, onProgress: (p: WorkProgress) => void): Promise<void> {
@@ -1254,6 +1365,17 @@ export class Orchestrator {
         await this.#say(wi.source, `**${task.title}** is paused: ${(outcome.reason ?? 'its budget is used up').replace(/^budget: /, '')}.\n\nRaise the cap with \`factory budget extend ${task.id} --usd <amount>\` (or the requester's with \`factory budget extend --user <name> --usd <amount>\`, then \`factory budget extend ${task.id}\`).`);
       } else if (outcome.state === 'escalated' || outcome.state === 'failed') {
         await this.#say(wi.source, `**${task.title}** ${outcome.state === 'failed' ? 'failed' : 'needs a person'}: ${outcome.reason ?? 'see the run log'}${outcome.pr ? ` ([pull request](${outcome.pr.url}))` : ''}\n\n${outcome.state === 'escalated' ? `Give it another go with \`factory retry ${task.id} --note "…"\`, or stop with \`factory cancel ${wi.id}\`.` : `Cancel with \`factory cancel ${wi.id}\`, or file the task again.`}`);
+      } else if (outcome.awaitingApproval && outcome.pr && task.feature) {
+        // One message once every repository's check has passed: the person decides once.
+        const now = await this.#mustLoad(wi.id);
+        const features = now.tasks.filter((t) => t.feature && t.state !== 'cancelled');
+        if (features.every((t) => (t.state === 'ready' && !t.changeApproved) || t.state === 'merged')) {
+          const base = wi.baseBranch ?? project.baseBranch ?? 'main';
+          await this.#say(
+            wi.source,
+            `**The whole feature passed its final check** and is ready for your decision:\n\n${features.map((t) => `- ${t.title}: ${t.pr?.url ?? ''}`).join('\n')}\n\nApprove it once, in the console, with \`factory approve ${task.id}\`, or with an approving review on any of these pull requests: each then merges into ${base} in order. Request changes on one to send it back.`,
+          );
+        }
       } else if (outcome.awaitingApproval && outcome.pr) {
         await this.#say(wi.source, `**${task.title}** passed verification and is ready for review: ${outcome.pr.url}. Approve it on the pull request (or \`factory approve ${task.id}\`), or request changes to send it back.`);
       }
@@ -1776,11 +1898,43 @@ export class Orchestrator {
     const task = findTask(wi, taskId);
     const project = projectFor(given, task);
     if (task.state !== 'ready') throw new Error(`task ${taskId} is ${task.state}; only a ready task can be approved`);
+    if (task.feature) return this.#approveFeature(given, workItemId, input);
     if (!task.changeApproved) {
       await this.#decideChange(wi, task, { mode: 'human', verdict: 'approved', decidedBy: input.by, reason: input.reason?.trim() || 'approved by a person' });
     }
-    if (input.merge || autoMerges(project, task)) return { merged: await this.mergeTask(given, workItemId, taskId) };
+    if (input.merge || autoMerges(project, task, wi)) return { merged: await this.mergeTask(given, workItemId, taskId) };
     return {};
+  }
+
+  /**
+   * A person approves the whole feature at once: every repository's final check, then each
+   * merges into its base in plan order. Refused while any of them is still being checked.
+   */
+  async #approveFeature(given: Project, workItemId: string, input: { by: string; reason?: string; merge?: boolean }): Promise<{ merged?: string }> {
+    let wi = await this.#mustLoad(workItemId);
+    const features = wi.tasks.filter((t) => t.feature && t.state !== 'cancelled');
+    const unready = features.filter((t) => t.state !== 'ready' && t.state !== 'merged');
+    if (unready.length) throw new Error(`the whole feature can't be approved yet: ${unready.map((t) => `${t.title} is ${t.state}`).join('; ')}`);
+    for (const t of features) {
+      if (t.state === 'ready' && !t.changeApproved) {
+        await this.#decideChange(wi, t, { mode: 'human', verdict: 'approved', decidedBy: input.by, reason: input.reason?.trim() || 'the whole feature approved by a person' });
+      }
+    }
+    let merged: string | undefined;
+    for (const t of features) {
+      wi = await this.#mustLoad(workItemId);
+      const now = findTask(wi, t.id);
+      if (now.state !== 'ready' || !now.changeApproved) continue;
+      if (!(input.merge || autoMerges(projectFor(given, now), now, wi))) continue;
+      try {
+        merged = await this.mergeTask(given, workItemId, now.id);
+      } catch (error) {
+        // Checked again, or held for a person: the rest wait for it.
+        if (error instanceof FeatureHeldError) break;
+        throw error;
+      }
+    }
+    return merged ? { merged } : {};
   }
 
   /** A person sends a ready task back at the change gate; the reason becomes rework feedback. */
@@ -1803,10 +1957,24 @@ export class Orchestrator {
     await this.#emit(wi.id, [{ type: 'task_retry_granted', at: this.#clock(), taskId, grantedBy: input.by, extraLoops: input.extraLoops ?? 1, note }]);
   }
 
-  async cancelWorkItem(workItemId: string, reason: string): Promise<void> {
+  /**
+   * Ends a work item. One with a branch of its own also closes its open pull requests and deletes
+   * that branch, given `project` to find the repositories: nothing of it reached the base.
+   */
+  async cancelWorkItem(workItemId: string, reason: string, project?: Project): Promise<void> {
     const wi = await this.#mustLoad(workItemId);
     await this.#emit(wi.id, [{ type: 'work_item_cancelled', at: this.#clock(), reason: reason.trim() || 'cancelled by a person' }]);
-    await this.#showEnd(wi.id);
+    if (wi.featureBranch && project) {
+      const sc = this.#deps.sourceControl;
+      for (const t of wi.tasks) if (t.pr && t.state !== 'merged') await sc.closePR?.(t.pr).catch(() => undefined);
+      for (const repo of wi.featureBranch.repos) {
+        const p = repo === project.config.project ? project : project.related?.[repo];
+        if (p && !wi.tasks.some((t) => t.feature && t.state === 'merged' && (t.repo ?? wi.projectId) === repo)) {
+          await sc.deleteBranch?.(p.repo, wi.featureBranch.name).catch(() => undefined);
+        }
+      }
+    }
+    await this.#showEnd(wi.id, project);
   }
 
   /**
@@ -1835,6 +2003,7 @@ export class Orchestrator {
     } else {
       if (status.state !== 'open') throw new Error(`pull request ${pr.url} is closed`);
       assertMergeTarget(status.baseBranch, baseFor(project, wi, task));
+      if (task.feature) await this.#bringInBase(project, wi, task, status.headSha !== verified);
       if (status.headSha !== verified) {
         throw new Error(`the pull request head moved since it was verified (verified ${verified.slice(0, 12)}, now ${status.headSha.slice(0, 12)}); not merging`);
       }
@@ -1843,13 +2012,19 @@ export class Orchestrator {
       const merged = await this.#withSlot(`merge:${project.repo.id}`, 1, async () => {
         for (let attempt = 1; ; attempt++) {
           try {
-            return (await this.#deps.sourceControl.merge(pr, { method: 'squash', expectedHeadSha: verified })).sha;
+            // The whole feature keeps each task's commit; a task is one commit on its branch.
+            return (await this.#deps.sourceControl.merge(pr, { method: task.feature ? 'merge' : 'squash', expectedHeadSha: verified })).sha;
           } catch (error) {
             if (error instanceof AdapterError && error.code === 'merge_conflict') return undefined;
             if (attempt >= 3 || !(error instanceof AdapterError) || error.code !== 'conflict' || !/base|lock|modified/i.test(error.message)) throw error;
           }
         }
       });
+      if (merged === undefined && task.feature) {
+        const reason = `the whole feature conflicts with ${baseFor(project, wi, task)}`;
+        await this.#hold(wi, `${reason} in ${project.config.project}: merge ${baseFor(project, wi, task)} into \`${task.branch}\` by hand (${pr.url})`);
+        throw new FeatureHeldError(taskId, reason, false);
+      }
       if (merged === undefined) {
         // Other work merged into the base since this was built, and the two conflict: build it
         // again on the current base rather than stop for a person.
@@ -1861,8 +2036,44 @@ export class Orchestrator {
       sha = merged;
     }
     await this.#emit(wi.id, [{ type: 'task_merged', at: this.#clock(), taskId, sha }]);
+    // The work item's own branch has served its purpose in this repository.
+    if (task.feature && task.branch) await this.#deps.sourceControl.deleteBranch?.(project.repo, task.branch).catch(() => undefined);
     await this.#showEnd(wi.id, given);
     return sha;
+  }
+
+  /**
+   * Before the whole feature merges: brings in what its base gained since it was checked. If
+   * anything came in, the feature is checked again, and a person approves it again.
+   */
+  async #bringInBase(project: Project, wi: WorkItem, task: Task, moved: boolean): Promise<void> {
+    const base = baseFor(project, wi, task);
+    const branch = task.branch ?? fail(`task ${task.id} has no branch`);
+    let updated: boolean;
+    try {
+      updated = (await (this.#deps.sourceControl.updateBranch?.(project.repo, branch, base) ?? Promise.resolve({ updated: false, sha: '' }))).updated;
+    } catch (error) {
+      if (!(error instanceof AdapterError) || error.code !== 'merge_conflict') throw error;
+      const reason = `${base} has changed since the whole feature was checked, and the two conflict`;
+      await this.#hold(wi, `${reason} in ${project.config.project}: merge ${base} into \`${branch}\` by hand${task.pr ? ` (${task.pr.url})` : ''}`);
+      throw new FeatureHeldError(task.id, reason, false);
+    }
+    if (!updated && !moved) return;
+    const reason = updated
+      ? `${base} gained commits since the whole feature was checked; merged them into ${branch} to check it again`
+      : `${branch} changed since the whole feature was checked; checking it again`;
+    await this.#emit(wi.id, [{ type: 'task_reverify_requested', at: this.#clock(), taskId: task.id, requestedBy: 'factory', reason }]);
+    throw new FeatureHeldError(task.id, reason, true);
+  }
+
+  /** Stops the work item for a person, saying so on the issue. */
+  async #hold(wi: WorkItem, reason: string): Promise<void> {
+    const now = await this.#mustLoad(wi.id);
+    if (now.state === 'blocked' || TERMINAL_WORK_ITEM_STATES.has(now.state)) return;
+    await this.#emit(wi.id, [{ type: 'work_item_blocked', at: this.#clock(), reason }]);
+    if (fromTracker(wi)) {
+      await this.#say(wi.source, `${gateTag('blocked', `${now.id}:${now.version}`)}\n**Stopped, needs a person:** ${reason}\n\nThen reply **\`/retry\`**.`, true).catch(() => undefined);
+    }
   }
 
   /**
@@ -1895,11 +2106,33 @@ export class Orchestrator {
       if (!current.changeApproved) {
         if (status.state === 'merged') {
           await this.#decideChange(await this.#mustLoad(workItemId), current, { mode: 'human', verdict: 'approved', decidedBy: approval?.author.handle ?? 'pull request', reason: 'merged on the pull request' });
-        } else if (changes && gateMode(project, task) === 'human') {
+        } else if (changes && gateMode(projectFor(project, task), task, wi, project) === 'human') {
           await this.#decideChange(await this.#mustLoad(workItemId), current, { mode: 'human', verdict: 'rejected', decidedBy: changes.author.handle ?? changes.author.name, reason: changes.body.trim() || 'changes requested on the pull request' });
           notes.push(`${task.id}: changes requested by ${changes.author.handle ?? changes.author.name}; back to rework`);
           continue;
-        } else if (approval && gateMode(project, task) === 'human') {
+        } else if (approval && current.feature) {
+          // One approval is for the whole feature: every repository's check, merged in order.
+          // It merges into every repository at once: only someone who may decide on the issue.
+          let by: string | undefined;
+          const refused: string[] = [];
+          for (const r of reviews.filter((x) => x.verdict === 'approved')) {
+            const who = r.author.handle ?? r.author.name;
+            if (!fromTracker(wi) || (await this.#tracker().canApprove(wi.source, who))) {
+              by = who;
+              break;
+            }
+            refused.push(who);
+          }
+          for (const who of refused) notes.push(`${task.id}: ${who}'s approving review doesn't count; they can't decide on the issue`);
+          if (!by) continue;
+          try {
+            await this.#approveFeature(project, workItemId, { by, reason: 'approving review on the pull request' });
+            notes.push(`${task.id}: the whole feature approved by ${by}`);
+          } catch (error) {
+            notes.push(`${task.id}: ${error instanceof Error ? error.message : String(error)}`);
+          }
+          continue;
+        } else if (approval && gateMode(projectFor(project, task), task, wi, project) === 'human') {
           await this.#decideChange(await this.#mustLoad(workItemId), current, { mode: 'human', verdict: 'approved', decidedBy: approval.author.handle ?? approval.author.name, reason: 'approving review on the pull request' });
           notes.push(`${task.id}: approved by ${approval.author.handle ?? approval.author.name}`);
         } else {
@@ -1909,11 +2142,15 @@ export class Orchestrator {
       if (status.state === 'merged') {
         await this.#emit(workItemId, [{ type: 'task_merged', at: this.#clock(), taskId: task.id, sha: status.headSha }]);
         notes.push(`${task.id}: merged on the pull request`);
-      } else if (autoMerges(project, task)) {
+      } else if (autoMerges(projectFor(project, task), task, wi) && !mergesAfterOthers(await this.#mustLoad(workItemId), current)) {
         try {
           const sha = await this.mergeTask(project, workItemId, task.id);
           notes.push(`${task.id}: merged ${sha.slice(0, 12)}`);
         } catch (error) {
+          if (error instanceof FeatureHeldError) {
+            notes.push(`${task.id}: ${error.message}`);
+            continue;
+          }
           if (!(error instanceof MergeConflictError)) throw error;
           notes.push(`${task.id}: ${error.message}; building it again on the current base`);
         }
@@ -2362,13 +2599,36 @@ function readIfPresent(path: string): string | undefined {
 }
 
 /** The change gate for a task: a person, whatever factory.yaml says, when it touches protected files. */
-function gateMode(project: Project, task: Task): GateMode {
+/**
+ * Who decides at the change gate. With a branch of its own, the gate decides once, on the whole
+ * feature, by the setting of the repository the work came from (`home`), so no repository's
+ * part merges before the others are decided; a person, if any part touches protected files.
+ * Each task merges into that branch on the reviewer's verdict.
+ */
+function gateMode(project: Project, task: Task, wi: WorkItem, home: Project): GateMode {
+  if (task.feature) return wi.tasks.some((t) => t.feature && t.protectedPaths?.length) ? 'human' : home.config.gates.changeApproval;
+  if (wi.featureBranch) return project.config.gates.changeApproval === 'skipped' ? 'skipped' : 'ai';
   return task.protectedPaths?.length ? 'human' : project.config.gates.changeApproval;
 }
 
-/** Whether an approved task merges without being asked: never when it touches protected files. */
-function autoMerges(project: Project, task: Task): boolean {
+/**
+ * Whether an approved task merges without being asked: never when it touches protected files,
+ * which on a work item's own branch means the whole feature waits for a person to merge it.
+ */
+function autoMerges(project: Project, task: Task, wi: WorkItem): boolean {
+  if (wi.featureBranch && !task.feature) return true;
   return project.config.gates.autoMerge && !task.protectedPaths?.length;
+}
+
+/**
+ * Whether the whole feature in this repository must wait before it merges: until every
+ * repository's check has passed and been approved, then one repository at a time, in plan order.
+ */
+function mergesAfterOthers(wi: WorkItem, task: Task): boolean {
+  if (!task.feature) return false;
+  const features = wi.tasks.filter((t) => t.feature && t.state !== 'cancelled');
+  if (features.some((t) => t.state !== 'merged' && !(t.state === 'ready' && t.changeApproved))) return true;
+  return task.dependsOn.some((d) => wi.tasks.find((t) => t.id === d)?.state !== 'merged');
 }
 
 function outcomeOf(task: Task, awaitingApproval: boolean): TaskOutcome {
@@ -2466,8 +2726,31 @@ const USAGE_LIMIT = /hit your .*limit|usage limit|credit balance is too low|rate
 const READ_ONLY = ['Edit', 'Write', 'NotebookEdit', 'MultiEdit'];
 
 /** The branch the issue named, in every repository the work touches; else the project's default. */
-function baseFor(project: Project, wi: WorkItem, _task: Task): string {
-  return wi.baseBranch ?? project.baseBranch ?? 'main';
+/**
+ * The branch a task starts from and merges into: the work item's own branch in a repository it
+ * has one in, else the base. The final check of the whole feature merges into the base.
+ */
+function baseFor(project: Project, wi: WorkItem, task: Task): string {
+  const base = wi.baseBranch ?? project.baseBranch ?? 'main';
+  if (task.feature) return base;
+  return wi.featureBranch?.repos.includes(project.config.project) ? wi.featureBranch.name : base;
+}
+
+/**
+ * The branch a related repository is started from for the tests: the work item's own branch
+ * there, holding what the work item changed, until the feature has merged from it.
+ */
+function serviceRef(p: Project, wi: WorkItem): string {
+  const base = wi.baseBranch ?? p.baseBranch ?? 'main';
+  const own = wi.featureBranch;
+  if (!own?.repos.includes(p.config.project)) return base;
+  const merged = wi.tasks.some((t) => t.feature && t.state === 'merged' && (t.repo ?? wi.projectId) === p.config.project);
+  return merged ? base : own.name;
+}
+
+/** Whether the work item gets a branch of its own: more than one task, and an adapter that can keep one. */
+function wantsFeatureBranch(sourceControl: SourceControl, wi: WorkItem): boolean {
+  return !wi.featureBranch && wi.tasks.length > 1 && wi.tasks.every((t) => t.state === 'queued') && !!sourceControl.updateBranch && !!sourceControl.deleteBranch;
 }
 
 function fromTracker(wi: WorkItem): boolean {
@@ -2490,6 +2773,45 @@ function hasDependentElsewhere(wi: WorkItem, task: Task): boolean {
  * The project a task changes. `project` is the work item's own (the usual case), or already
  * the task's: either way the answer is the task's.
  */
+function projectNamed(project: Project, name: string): Project {
+  if (name === project.config.project) return project;
+  return project.related?.[name] ?? fail(`${name} is not a related repo of ${project.config.project}`);
+}
+
+/** The repositories a work item's tasks change, in the order their first task comes in the plan. */
+function reposInPlanOrder(wi: WorkItem): string[] {
+  return [...new Set(wi.tasks.filter((t) => !t.feature).map((t) => t.repo ?? wi.projectId))];
+}
+
+/** Every task has merged into the work item's branch, and the whole feature isn't being checked yet. */
+function featureCheckDue(wi: WorkItem): boolean {
+  if (!wi.featureBranch || wi.tasks.some((t) => t.feature)) return false;
+  const live = wi.tasks.filter((t) => t.state !== 'cancelled');
+  return live.length > 0 && live.every((t) => t.state === 'merged');
+}
+
+function featureDescription(wi: WorkItem, tasks: Task[], branch: string, base: string): string {
+  return [
+    `Every task of this work item in this repository, merged together into \`${branch}\`, checked as one change against the whole spec before it merges into \`${base}\`.`,
+    '',
+    'Tasks it holds:',
+    ...tasks.map((t) => `- ${t.title}`),
+    '',
+    'If a check fails, fix it on this branch: the tasks have already merged into it.',
+  ].join('\n');
+}
+
+function featurePrBody(wi: WorkItem, tasks: Task[], base: string): string {
+  return [
+    `The whole feature for [${wi.title}](${wi.source.url}), into \`${base}\`.`,
+    '',
+    'Each task was built, checked and reviewed on its own, and merged into this branch:',
+    ...tasks.map((t) => `- ${t.title}${t.pr ? ` (${t.pr.url})` : ''}`),
+    '',
+    'The factory checks them together here, with the other repositories this work changes started from their own branches. A person approves the whole feature once; it merges in plan order.',
+  ].join('\n');
+}
+
 function projectFor(project: Project, task: Task): Project {
   if (!task.repo || task.repo === project.config.project) return project;
   return project.related?.[task.repo] ?? fail(`task ${task.id} is for ${task.repo}, which is not a related repo of ${project.config.project}`);
@@ -2506,7 +2828,7 @@ function specFileName(wi: WorkItem, spec: SpecDocument): string {
 }
 
 /** Whether the scheduler has something to do for this task right now. */
-function canMove(wi: WorkItem, task: Task, project: Project): boolean {
+function canMove(wi: WorkItem, task: Task, project: Project, home: Project): boolean {
   switch (task.state) {
     case 'queued':
       return task.dependsOn.every((d) => wi.tasks.find((t) => t.id === d)?.state === 'merged');
@@ -2514,7 +2836,7 @@ function canMove(wi: WorkItem, task: Task, project: Project): boolean {
     case 'verifying':
       return true;
     case 'ready':
-      return task.changeApproved ? autoMerges(project, task) : gateMode(project, task) !== 'human';
+      return task.changeApproved ? autoMerges(project, task, wi) && !mergesAfterOthers(wi, task) : gateMode(project, task, wi, home) !== 'human';
     default:
       return false;
   }
@@ -2544,7 +2866,15 @@ function checkComment(what: 'Spec' | 'Plan', check: { verdict: 'approved' | 'rej
 }
 
 /** The project's test command with the tester's tests applied on top of the branch; removed afterwards. */
-async function runAcceptance(sandboxes: Sandbox, sandbox: SandboxHandle, tests: { files: string[]; patch: string }, testCommand: string, timeoutSeconds: number, env?: Record<string, string>): Promise<CheckResult> {
+async function runAcceptance(
+  sandboxes: Sandbox,
+  sandbox: SandboxHandle,
+  tests: { files: string[]; patch: string },
+  testCommand: string,
+  timeoutSeconds: number,
+  env?: Record<string, string>,
+  beforeRetry?: () => Promise<void>,
+): Promise<CheckResult> {
   const command = `${testCommand} (with the tester's tests: ${tests.files.join(', ')})`;
   const started = Date.now();
   const applied = await sandboxes.exec(sandbox, ['git', 'apply', '--whitespace=nowarn', '-'], { stdin: tests.patch });
@@ -2556,6 +2886,7 @@ async function runAcceptance(sandboxes: Sandbox, sandbox: SandboxHandle, tests: 
     let r = await run();
     let flaky = false;
     if (r.exitCode !== 0 && !r.timedOut) {
+      await beforeRetry?.();
       const again = await run();
       if (again.exitCode === 0) flaky = true;
       else r = again;
