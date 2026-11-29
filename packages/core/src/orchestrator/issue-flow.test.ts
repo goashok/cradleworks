@@ -392,6 +392,61 @@ describe('issue flow', () => {
     await expect(file(bare, 'main', 'summary.txt')).rejects.toThrow();
   });
 
+  describe('with a related repository started for the tests', () => {
+    // The "api" answers whether its export has merged; the shop's tests ask it over HTTP.
+    const SERVER = "import { createServer } from 'node:http';\nimport { existsSync } from 'node:fs';\ncreateServer((q, r) => r.end(existsSync('export.txt') ? 'has export' : 'no export')).listen(Number(process.env.PORT), '127.0.0.1');\n";
+    const port = 41000 + Math.floor(Math.random() * 2000);
+    const answers = async () => fetch(`http://127.0.0.1:${port}/`).then((r) => r.text(), () => 'closed');
+
+    async function setup(start: string) {
+      const apiBare = join(root, 'api.git');
+      await createBareRepo(apiBare, { 'README.md': '# API\n', 'server.mjs': SERVER });
+      const api: Project = { repo: localRepoRef(apiBare), config: { ...baseConfig, project: 'api' } };
+      const config: ProjectConfig = {
+        ...baseConfig,
+        gates: { ...baseConfig.gates, specApproval: 'skipped' },
+        verify: { tester: true, services: [{ repo: 'api', start, ready: `http://127.0.0.1:${port}/`, timeoutSeconds: 15, env: { PORT: String(port) } }], testEnv: { API_URL: `http://127.0.0.1:${port}` } },
+      };
+      const shop: Project = { ...project, config, related: { api } };
+      const o = orchestrator({
+        planner: () => [json({ tasks: [{ ...PLAN.tasks[0], repo: 'api', criteria: [1, 2] }, { ...PLAN.tasks[1], key: 't2', depends_on: ['t1'], criteria: [3] }] })],
+        tester: (req) =>
+          req.input.includes('# Task: Write summary')
+            ? [{ kind: 'message', text: 'Tests written.' }, write('summary.acceptance.sh', 'test -f summary.txt && curl -s "$API_URL/" | grep -q "has export"\n')]
+            : [{ kind: 'message', text: 'Tests written.' }, write('export.acceptance.sh', 'test -f export.txt\n')],
+      });
+      return { o, shop, apiBare };
+    }
+
+    it('runs the tests against it at the commit with the work merged, and says which', async () => {
+      const { o, shop, apiBare } = await setup('node server.mjs');
+      const { workItemId } = await o.receiveItem(shop, issue());
+      expect((await o.runWorkItem(shop, workItemId)).state).toBe('merged');
+      const wi = (await o.getWorkItem(workItemId))!;
+      const summary = wi.tasks.find((t) => t.title === 'Write summary')!;
+      const apiMain = (await git(['--git-dir', apiBare, 'rev-parse', 'main'])).stdout.trim();
+      expect(summary.evidence?.checks.find((c) => c.name === 'acceptance')).toMatchObject({ outcome: 'passed' });
+      expect(summary.evidence?.services).toEqual([{ repo: 'api', ref: 'main', commit: apiMain, readyMs: expect.any(Number) }]);
+      expect(await file(apiBare, 'main', 'export.txt')).toBe('export.txt\n');
+      // Stopped once the tests were done.
+      expect(await answers()).toBe('closed');
+      // The agents who write the code and the tests are told it runs beside the tests.
+      const builder = requests.find((r) => r.profile.role === 'implementer' && r.input.includes('# Write summary'))!;
+      expect(builder.rolePrompt).toContain(`- api: started with \`node server.mjs\`, answering at http://127.0.0.1:${port}/`);
+      expect(requests.find((r) => r.profile.role === 'tester' && r.input.includes('# Task: Write summary'))!.rolePrompt).toContain(`- API_URL=http://127.0.0.1:${port}`);
+    });
+
+    it("hands the task to a person, with the service's output, when it can't be started", async () => {
+      const { o, shop } = await setup('echo "missing DATABASE_URL" && exit 3');
+      const { workItemId } = await o.receiveItem(shop, issue());
+      await o.runWorkItem(shop, workItemId);
+      const summary = (await o.getWorkItem(workItemId))!.tasks.find((t) => t.title === 'Write summary')!;
+      expect(summary.state).toBe('escalated');
+      expect(summary.lastReason).toContain('verify could not run (services): api stopped before it was ready');
+      expect(summary.lastReason).toContain('missing DATABASE_URL');
+    });
+  });
+
   it('leaves steps only a person can do as follow-ups, shown on the plan and when the work is done', async () => {
     const follow = 'Release client 0.2.0, then add its compatibility test';
     const o = orchestrator({

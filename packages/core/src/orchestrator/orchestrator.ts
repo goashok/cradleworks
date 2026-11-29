@@ -123,6 +123,7 @@ import { assertFactoryBranch, assertMergeTarget, describeSecrets, protectedPaths
 import { checkBudget, extendUserBudget, isBudgetStop, userSpend, type BudgetPeriod, type UserSpend } from './budget.ts';
 import { EventSpecStore } from './spec-store.ts';
 import { combine, evidenceMarkdown, isUnreadableReview, parseReview, REVIEW_RETRY_NOTE, reworkFeedback, runChecks, waitForCi, type CiWaitOptions } from './verify.ts';
+import { startServices, type StartedServices } from './services.ts';
 import { WorkItemRepository } from './work-item-repository.ts';
 
 export interface OrchestratorDeps {
@@ -621,6 +622,7 @@ export class Orchestrator {
     const checkoutDir = join(this.#deps.workRoot, shortId(workItemId), `${shortId(taskId)}-${shortId(runId)}`);
     const ciAbort = new AbortController();
     let sandbox: SandboxHandle | undefined;
+    let services: StartedServices | undefined;
     let step = 'clone';
     let cost = 0;
     try {
@@ -670,8 +672,25 @@ export class Orchestrator {
       step = 'context';
       const judged = await this.#withPackChecks(project, sandbox, base, log);
 
+      // Related repositories the tests talk to, each from its own checkout as it is now.
+      const wanted = project.config.verify.services ?? [];
+      if (wanted.length) {
+        step = 'services';
+        const known = [given, ...Object.values(given.related ?? {}), project, ...Object.values(project.related ?? {})];
+        services = await startServices(
+          { sandbox: this.#deps.sandbox, sourceControl: this.#deps.sourceControl },
+          sandbox,
+          wanted.map((s) => {
+            const p = known.find((k) => k.config.project === s.repo) ?? fail(`verify.services: ${s.repo} is not a related repository of ${project.config.project}`);
+            return { config: s, repo: p.repo, ref: baseFor(p, wi, task) };
+          }),
+        );
+        await log.write({ type: 'services_started', services: services.runs.map(({ outputTail: _, ...r }) => r) });
+      }
+      const testEnv = project.config.verify.testEnv;
+
       step = 'checks';
-      const checks = await runChecks(this.#deps.sandbox, sandbox, judged.config, { timeoutSeconds: this.#deps.checkTimeoutSeconds ?? 1200 });
+      const checks = await runChecks(this.#deps.sandbox, sandbox, judged.config, { timeoutSeconds: this.#deps.checkTimeoutSeconds ?? 1200, ...(testEnv ? { env: testEnv } : {}) });
       for (const c of checks) await log.write({ type: 'check_ran', ...c });
       let checksPassed = checks.every((c) => c.outcome === 'passed' || c.outcome === 'skipped');
 
@@ -686,7 +705,9 @@ export class Orchestrator {
           tests = written.tests;
         }
         if (tests && tests.files.length > 0) {
-          const result = await runAcceptance(this.#deps.sandbox, sandbox, tests, project.config.stack.commands.test, this.#deps.checkTimeoutSeconds ?? 1200);
+          // A fresh start, so the tester's tests don't see what the project's own tests left behind.
+          if (services) await services.restart();
+          const result = await runAcceptance(this.#deps.sandbox, sandbox, tests, project.config.stack.commands.test, this.#deps.checkTimeoutSeconds ?? 1200, testEnv);
           checks.push(result);
           await log.write({ type: 'check_ran', ...result });
           checksPassed = result.outcome !== 'failed' && result.outcome !== 'timed_out';
@@ -698,6 +719,12 @@ export class Orchestrator {
       if (project.config.verify.screenshots) {
         step = 'screenshots';
         await this.#keepScreenshots(project, workItemId, findTask(await this.#mustLoad(workItemId), taskId), sandbox, runId, attempt, log);
+      }
+      const servicesRan = services?.runs.map(({ outputTail: _, ...r }) => r);
+      if (services) {
+        await services.stop();
+        await log.write({ type: 'services_stopped', services: services.runs.map((r) => ({ repo: r.repo, outputTail: r.outputTail ?? '' })) });
+        services = undefined;
       }
 
       let review: ReviewResult | undefined;
@@ -750,7 +777,7 @@ export class Orchestrator {
         const diff = await this.#deps.sandbox.exec(sandbox, ['git', 'diff', '--no-color', '--no-ext-diff', `origin/${base}...HEAD`]);
         if (diff.exitCode === 0) change = diff.stdout.length > CHANGE_LIMIT ? { patch: diff.stdout.slice(0, CHANGE_LIMIT), truncated: true } : { patch: diff.stdout };
       }
-      const evidence: Evidence = { runId, sha, checks, ci, ...(review ? { review } : {}), ...(agentChecks.length ? { agentChecks } : {}), ...(factoryConfig ? { factoryConfig } : {}), ...(change ? { change } : {}), verdict, reason, costUsd: cost, verifiedAt: this.#clock() };
+      const evidence: Evidence = { runId, sha, checks, ci, ...(review ? { review } : {}), ...(agentChecks.length ? { agentChecks } : {}), ...(factoryConfig ? { factoryConfig } : {}), ...(change ? { change } : {}), ...(servicesRan?.length ? { services: servicesRan } : {}), verdict, reason, costUsd: cost, verifiedAt: this.#clock() };
       await log.write({ type: 'evidence', verdict, reason, sha });
       wi = await this.#emit(wi.id, [
         { type: 'task_evidence_recorded', at: this.#clock(), taskId, evidence },
@@ -778,6 +805,7 @@ export class Orchestrator {
       return { verdict: 'escalate', reason, runId };
     } finally {
       ciAbort.abort();
+      await services?.stop().catch(() => undefined);
       if (sandbox) {
         await this.#teardown(log, sandbox);
       }
@@ -2516,7 +2544,7 @@ function checkComment(what: 'Spec' | 'Plan', check: { verdict: 'approved' | 'rej
 }
 
 /** The project's test command with the tester's tests applied on top of the branch; removed afterwards. */
-async function runAcceptance(sandboxes: Sandbox, sandbox: SandboxHandle, tests: { files: string[]; patch: string }, testCommand: string, timeoutSeconds: number): Promise<CheckResult> {
+async function runAcceptance(sandboxes: Sandbox, sandbox: SandboxHandle, tests: { files: string[]; patch: string }, testCommand: string, timeoutSeconds: number, env?: Record<string, string>): Promise<CheckResult> {
   const command = `${testCommand} (with the tester's tests: ${tests.files.join(', ')})`;
   const started = Date.now();
   const applied = await sandboxes.exec(sandbox, ['git', 'apply', '--whitespace=nowarn', '-'], { stdin: tests.patch });
@@ -2524,7 +2552,7 @@ async function runAcceptance(sandboxes: Sandbox, sandbox: SandboxHandle, tests: 
     return { name: 'acceptance', command, outcome: 'skipped', durationMs: Date.now() - started, outputTail: `The tester's tests did not apply to this branch, so they were not run:\n${tail(applied.stderr || applied.stdout)}` };
   }
   try {
-    const run = () => sandboxes.exec(sandbox, ['sh', '-c', testCommand], { timeoutSeconds });
+    const run = () => sandboxes.exec(sandbox, ['sh', '-c', testCommand], { timeoutSeconds, ...(env ? { env } : {}) });
     let r = await run();
     let flaky = false;
     if (r.exitCode !== 0 && !r.timedOut) {

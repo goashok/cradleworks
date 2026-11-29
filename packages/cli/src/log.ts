@@ -92,6 +92,14 @@ export function formatEvent(event: StoredEvent, options: LogOptions = {}): strin
       ];
       return line('read', parts.join('; '));
     }
+    case 'services_started': {
+      const services = (p.services as Array<{ repo: string; ref: string; commit: string; readyMs?: number }> | undefined) ?? [];
+      return line('services', services.map((x) => `${x.repo} @ ${x.commit.slice(0, 12)} (${x.ref}) ready${x.readyMs !== undefined ? ` in ${(x.readyMs / 1000).toFixed(1)} s` : ''}`).join(', ') || 'none');
+    }
+    case 'services_stopped': {
+      const services = (p.services as Array<{ repo: string; outputTail: string }> | undefined) ?? [];
+      return services.map((x) => line('services', `${x.repo} stopped${x.outputTail ? `; its output ended:\n${x.outputTail.split('\n').map((l) => `             ${l}`).join('\n')}` : ''}`)).join('\n');
+    }
     case 'screenshots_kept': {
       const files = (p.files as string[] | undefined) ?? [];
       return line('screenshots', `${files.length ? `${files.length} kept at ${String(p.ref ?? '')} (${String(p.commit ?? '').slice(0, 12)}): ${files.join(', ')}` : 'none kept'}${p.note ? `; ${String(p.note)}` : ''}`);

@@ -133,6 +133,8 @@ export interface Evidence {
    * so that task can see what it builds on. At most 100,000 characters.
    */
   change?: { patch: string; truncated?: boolean };
+  /** Related repositories started while the tests ran (`verify.services`), and the commit of each. */
+  services?: ServiceRun[];
   verdict: VerifyVerdict;
   /** One line, for status and the event log. */
   reason: string;
@@ -141,6 +143,18 @@ export interface Evidence {
 }
 
 export type VerifyVerdict = 'pass' | 'rework' | 'escalate';
+
+/** A related repository Verify started for the tests, from its own checkout. */
+export interface ServiceRun {
+  repo: string;
+  /** The branch it was checked out from, and the commit that was there. */
+  ref: string;
+  commit: string;
+  /** How long it took to answer, the last time it started. */
+  readyMs?: number;
+  /** The end of its output, for the run log; not kept in the evidence. */
+  outputTail?: string;
+}
 
 export interface CheckResult {
   /** The stack command's name: build, test, lint, or a project-defined one. */

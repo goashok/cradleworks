@@ -6,7 +6,7 @@ import type { SpecDocument, TrackerComment, TrackerItem } from '@cradleworks/int
 import type { ProjectConfig } from '../config/types.ts';
 import type { TaskSize } from '../domain/types.ts';
 import { extractJson } from './verify.ts';
-import { WAITING_RULE } from './prompts.ts';
+import { servicesNote, WAITING_RULE } from './prompts.ts';
 
 export const MAX_QUESTIONS = 5;
 export const MAX_TASKS = 8;
@@ -347,6 +347,7 @@ export function testerPrompt(config: ProjectConfig, contextFiles: string[]): str
           `A person approves this change by looking at screenshots. Where a criterion is about something a person sees (a page, a form, a message, a state of the screen), have the test save a PNG screenshot of it, at the moment the criterion holds, to \`${config.verify.screenshots}/criterion-<number>-<a-few-words>.png\` (for example \`${config.verify.screenshots}/criterion-2-cancel-button-disabled.png\`), using the criterion's number from the spec. Create the folder if it is missing. Save the screenshot before the assertion that could fail, so a failing run still shows what was there. The factory keeps them; never commit them.`,
         ]
       : []),
+    ...(servicesNote(config) ? [servicesNote(config)] : []),
     WAITING_RULE,
     'Do not implement the feature. Finish with a one-paragraph summary of what each test checks.',
   ].join('\n');

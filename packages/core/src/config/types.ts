@@ -71,6 +71,10 @@ export interface ProjectConfig {
     tester: boolean;
     /** A folder in the repository where tests save PNG screenshots; Verify keeps them for the person who approves. */
     screenshots?: string;
+    /** Related repositories Verify starts from their own checkout while the tests run. */
+    services?: ServiceConfig[];
+    /** Variables the project's tests run with in Verify. */
+    testEnv?: Record<string, string>;
     /** Further reviewers in Verify, each with one focus given by a skill. In file order. */
     agentChecks?: AgentCheckConfig[];
   };
@@ -101,6 +105,18 @@ export function resolveAgent(config: ProjectConfig, role: AgentRole): AgentChoic
 }
 
 /** `verify.agent_checks.<name>`: a reviewer with one focus, whose verdict counts as one of Verify's checks. */
+/** `verify.services[]`: a related repository started, from its own checkout, for the tests. */
+export interface ServiceConfig {
+  /** The related repository's project name. */
+  repo: string;
+  setup?: string;
+  start: string;
+  /** http://127.0.0.1:<port>/<path>: answers once the service is ready. */
+  ready: string;
+  timeoutSeconds: number;
+  env: Record<string, string>;
+}
+
 /** One entry of `context.packs`. */
 export interface PackSubscription extends KnowledgeRef {
   /** Globs: narrows every item of the pack to these files. */

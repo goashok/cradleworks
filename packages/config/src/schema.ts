@@ -55,6 +55,31 @@ const uniqueNames = (items: unknown[]) => {
   return twice ? `the name "${twice}" is used twice` : undefined;
 };
 
+const envValue = (v: string) => (v.length <= 2000 && !v.includes('\0') ? undefined : 'a value up to 2000 characters');
+/** `verify.services[]`: a related repository started for the tests. */
+const SERVICE: Field = {
+  kind: 'object',
+  fields: {
+    /** The related repository's project name, as its own factory.yaml gives it. */
+    repo: { kind: 'string', required: true, check: (v) => (REPO_NAME.test(v) ? undefined : `"${v}" is not a project name`) },
+    /** Run once in its checkout before it starts, such as installing its dependencies. */
+    setup: { kind: 'string' },
+    /** Starts it and keeps running; Verify stops it when the tests are done. */
+    start: { kind: 'string', required: true },
+    /** An address on this machine that answers once it is ready. */
+    ready: { kind: 'string', required: true, check: (v) => (/^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?(\/[^\s]*)?$/.test(v) ? undefined : 'an http://127.0.0.1:<port>/<path> address the service answers once it is ready') },
+    /** Seconds to wait for the setup and for `ready` to answer; default 180. */
+    timeout_seconds: { kind: 'number', min: 1, max: 1800, integer: true },
+    /** Variables for its setup and start. */
+    env: { kind: 'object', fields: {}, extra: { kind: 'string', check: envValue } },
+  },
+};
+const uniqueRepos = (items: unknown[]) => {
+  const names = items.map((i) => (i && typeof i === 'object' ? (i as { repo?: unknown }).repo : undefined)).filter((n): n is string => typeof n === 'string');
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  return twice ? `"${twice}" is started twice` : undefined;
+};
+
 const PACK: Field = {
   kind: 'object',
   fields: {
@@ -167,6 +192,10 @@ export const FACTORY_YAML: Field = {
           kind: 'string',
           check: (v) => (/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(v) && !v.split('/').includes('..') && !v.startsWith('.git/') && v !== '.git' ? undefined : 'a folder in the repository, such as .factory-screenshots'),
         },
+        /** Related repositories Verify starts, from their own checkout, while this repository's tests run. */
+        services: { kind: 'list', item: SERVICE, check: uniqueRepos },
+        /** Variables the tests run with, such as the address of a started service. */
+        test_env: { kind: 'object', fields: {}, extra: { kind: 'string', check: envValue } },
         /** Further reviewers with one focus each, keyed by name. */
         agent_checks: {
           kind: 'object',

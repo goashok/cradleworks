@@ -10,6 +10,26 @@ import type { ProjectConfig } from '../config/types.ts';
 export const WAITING_RULE =
   'Run commands in the foreground and let them finish. Never wait for another process with a loop over `pgrep -f`, `ps | grep` or similar: the loop\'s own command line matches the pattern, so it never ends.';
 
+/**
+ * What runs beside the tests in Verify (`verify.services`, `verify.test_env`), for the agents who
+ * write code or tests; empty when nothing does.
+ */
+export function servicesNote(config: ProjectConfig): string {
+  const services = config.verify?.services ?? [];
+  const env = Object.entries(config.verify?.testEnv ?? {});
+  if (!services.length && !env.length) return '';
+  return [
+    ...(services.length
+      ? [
+          `When Verify runs the tests, ${services.length > 1 ? 'these related repositories are' : 'this related repository is'} running beside them, started from ${services.length > 1 ? 'their own checkouts' : 'its own checkout'} with every change of this work item that has merged there:`,
+          ...services.map((s) => `- ${s.repo}: started with \`${s.start}\`, answering at ${s.ready}`),
+        ]
+      : []),
+    ...(env.length ? ['The tests then run with these variables set:', ...env.map(([k, v]) => `- ${k}=${v}`)] : []),
+    `Write tests that use ${services.length ? 'the running service' : 'them'} when these variables are set, and still run without them. ${services.length ? 'Nothing is started for you while you work here.' : ''}`.trim(),
+  ].join('\n');
+}
+
 export function implementerPrompt(config: ProjectConfig, contextFiles: string[]): string {
   const commands = Object.entries(config.stack.commands)
     .filter((entry): entry is [string, string] => entry[1] !== undefined)
@@ -28,6 +48,7 @@ export function implementerPrompt(config: ProjectConfig, contextFiles: string[])
     commands,
     '',
     'Run the build and the tests before you finish, and fix what fails.',
+    ...(servicesNote(config) ? ['', servicesNote(config), ''] : []),
     WAITING_RULE,
     'Do not commit, push or open pull requests: the factory does that after you finish.',
     'Finish with a short summary of what you changed and why.',

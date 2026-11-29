@@ -1287,6 +1287,11 @@ async function openProject(io: CliEnv, dir: string = io.cwd): Promise<ProjectCon
     if (relatedConfig.project === config.project || related[relatedConfig.project]) throw new UsageError(`related_repos: project name "${relatedConfig.project}" is used twice`);
     related[relatedConfig.project] = { repo: await repoOf(root), config: relatedConfig };
   }
+  const badName = [config.verify.testEnv ?? {}, ...(config.verify.services ?? []).map((s) => s.env)].flatMap((e) => Object.keys(e)).find((k) => !/^[A-Za-z_][A-Za-z0-9_]{0,99}$/.test(k));
+  if (badName) throw new UsageError(`verify: "${badName}" is not a variable name`);
+  for (const s of config.verify.services ?? []) {
+    if (!related[s.repo]) throw new UsageError(`verify.services: "${s.repo}" is not one of related_repos (${Object.keys(related).join(', ') || 'none listed'}); a service is started from a related repository's own checkout`);
+  }
 
   const trackerEntry = registry.tracker[config.adapters.tracker];
   let tracker: Tracker | undefined;

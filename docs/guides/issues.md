@@ -313,10 +313,51 @@ Tasks in different repositories that don't depend on each other run in parallel.
 refuses such a pair unless the planner says why they need nothing from each other; the reason is
 in the task's description, where the plan check and you can judge it.
 
+### Testing against a related repository
+
+A web front end's tests can talk to the real API, as a developer runs both on their machine. In
+the front end's `.factory/factory.yaml`, list the API as a service Verify starts, and give the
+tests its address:
+
+```yaml
+related_repos: [../bookings-api]
+verify:
+  services:
+    - repo: bookings-api              # its project name
+      setup: npm ci --prefer-offline --no-audit --no-fund
+      start: npm run dev:local        # keeps running; needs no outside database
+      ready: http://127.0.0.1:3000/health
+  test_env:
+    VITE_API_URL: http://127.0.0.1:3000
+```
+
+When the front end's task is verified, Verify clones the API from its default branch as it is
+then, starts it beside the front end in the same sandbox, waits until `ready` answers, and runs
+the front end's checks and the tester's acceptance tests with `test_env` set. The API is started
+again before the acceptance tests, so they start from a fresh one, and stopped when the tests are
+done.
+
+So the API under test always has this work item's change to it: a front-end task that uses a new
+endpoint depends on the API task, starts only after that merges, and is tested against the commit
+it merged as. The API's code never comes from the sandbox image. The image may hold the API's
+dependencies, to save downloading them; a dependency the change added is downloaded by the
+`setup` command, if `sandbox.network.allow` lists the package registry.
+
+The evidence on the pull request and in the console says which commit of each service the tests
+ran against. If a service can't be started, the task goes to a person with the service's output,
+since building the front end again can't fix it. The implementer and tester are told what runs
+beside the tests and which variables are set, but nothing is started while they work.
+
+The service needs a way to run without outside systems, such as an in-memory or embedded
+database with a little sample data. Its addresses are on `127.0.0.1`, which a sandbox can always
+reach, whatever `sandbox.network` says.
+
 ### What it doesn't do yet
 
-- Each repository's Verify runs only its own build and tests. Nothing runs the two sides together
-  before merging, so a mismatch only shows if one side has a test that catches it.
+- A repository's Verify runs only its own build and tests, plus the services it lists in
+  `verify.services`. A service runs at its merged state, so a front end is tested against an API
+  change only after that change merged; a mismatch found then sends the front end back, and the
+  API change stays merged.
 - Tasks merge one at a time. If the service's change merges and the client's task then escalates,
   the service's change stays merged; nothing rolls it back.
 - Every repository must be a checkout on the machine that runs the factory.

@@ -170,7 +170,7 @@ interface RawConfig {
   budgets: { per_task_usd: number; per_user_daily_usd?: number; per_user_monthly_usd?: number; max_rework_loops: number };
   specs: 'repo' | 'factory';
   concurrency: number;
-  verify: { tester: boolean; screenshots?: string; agent_checks?: Record<string, { skill: string; blocks?: boolean; max_share?: number; agent?: string; model?: string }> };
+  verify: { tester: boolean; screenshots?: string; services?: Array<{ repo: string; setup?: string; start: string; ready: string; timeout_seconds?: number; env?: Record<string, string> }>; test_env?: Record<string, string>; agent_checks?: Record<string, { skill: string; blocks?: boolean; max_share?: number; agent?: string; model?: string }> };
   related_repos: string | string[];
   issues: { close_when_done: boolean };
   protected_paths: string | string[];
@@ -248,6 +248,19 @@ function toProjectConfig(raw: RawConfig): ProjectConfig {
     verify: {
       tester: raw.verify.tester,
       ...(raw.verify.screenshots !== undefined ? { screenshots: raw.verify.screenshots.replace(/\/+$/, '') } : {}),
+      ...(raw.verify.services?.length
+        ? {
+            services: raw.verify.services.map((s) => ({
+              repo: s.repo,
+              ...(s.setup !== undefined ? { setup: s.setup } : {}),
+              start: s.start,
+              ready: s.ready,
+              timeoutSeconds: s.timeout_seconds ?? 180,
+              env: s.env ?? {},
+            })),
+          }
+        : {}),
+      ...(raw.verify.test_env && Object.keys(raw.verify.test_env).length ? { testEnv: raw.verify.test_env } : {}),
       agentChecks: Object.entries(raw.verify.agent_checks ?? {}).map(([name, c]) => ({
         name,
         skill: c.skill,

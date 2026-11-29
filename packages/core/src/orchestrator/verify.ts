@@ -12,6 +12,8 @@ const MAX_TAIL_CHARS = 6000;
 export interface CheckOptions {
   /** Per command. Default 20 minutes. */
   timeoutSeconds?: number;
+  /** Variables every command runs with (`verify.test_env`). */
+  env?: Record<string, string>;
 }
 
 /** Build first, then lint, test and the project's other commands, in file order. */
@@ -35,9 +37,9 @@ export async function runChecks(sandbox: Sandbox, handle: SandboxHandle, config:
       results.push({ name, command, outcome: 'skipped', durationMs: 0 });
       continue;
     }
-    let result = await runOne(sandbox, handle, name, command, timeoutSeconds);
+    let result = await runOne(sandbox, handle, name, command, timeoutSeconds, options.env);
     if (result.outcome === 'failed' && name !== 'build') {
-      const again = await runOne(sandbox, handle, name, command, timeoutSeconds);
+      const again = await runOne(sandbox, handle, name, command, timeoutSeconds, options.env);
       if (again.outcome === 'passed') result = { ...again, durationMs: result.durationMs + again.durationMs, flaky: true, ...(result.outputTail !== undefined ? { outputTail: result.outputTail } : {}) };
     }
     results.push(result);
@@ -46,8 +48,8 @@ export async function runChecks(sandbox: Sandbox, handle: SandboxHandle, config:
   return results;
 }
 
-async function runOne(sandbox: Sandbox, handle: SandboxHandle, name: string, command: string, timeoutSeconds: number): Promise<CheckResult> {
-  const r = await sandbox.exec(handle, ['sh', '-c', command], { timeoutSeconds });
+async function runOne(sandbox: Sandbox, handle: SandboxHandle, name: string, command: string, timeoutSeconds: number, env?: Record<string, string>): Promise<CheckResult> {
+  const r = await sandbox.exec(handle, ['sh', '-c', command], { timeoutSeconds, ...(env ? { env } : {}) });
   const outcome: CheckResult['outcome'] = r.timedOut ? 'timed_out' : r.exitCode === 0 ? 'passed' : 'failed';
   return {
     name,
@@ -336,6 +338,9 @@ export function evidenceMarkdown(evidence: Evidence, attempt: number): string {
   const ciText =
     ci.state === 'not_configured' ? 'not configured' : ci.state === 'none' ? (ci.note ?? 'no runs') : `${ci.state}${ci.runs.length ? ': ' + ci.runs.map((r) => `[${r.state}](${r.url})`).join(', ') : ''}${ci.note ? ` (${ci.note})` : ''}`;
   lines.push(`| CI | ${ci.state === 'passed' ? '✅' : ci.state === 'failed' ? '❌' : '➖'} ${ciText} | |`);
+  if (evidence.services?.length) {
+    lines.push('', `Tested with ${evidence.services.map((s) => `\`${s.repo}\` at \`${s.commit.slice(0, 12)}\` (${s.ref})`).join(', ')}, started from ${evidence.services.length > 1 ? 'their own checkouts' : 'its own checkout'}.`);
+  }
   if (evidence.review) {
     const r = evidence.review;
     lines.push('', `### Reviewer (${r.model}): ${r.verdict}, ${r.risk} risk`, ...(r.reasons.length ? r.reasons.map((x) => `- ${x}`) : ['- No concerns.']));

@@ -38,6 +38,8 @@ export type RunLogEntry =
   | { type: 'check_decided'; what: 'spec' | 'plan'; verdict: 'approved' | 'rejected'; reasons: string[] }
   | { type: 'acceptance_tests'; files: string[]; note?: string }
   /** Screenshots the tests saved, and where they were kept. */
+  | { type: 'services_started'; services: Array<{ repo: string; ref: string; commit: string; readyMs?: number }> }
+  | { type: 'services_stopped'; services: Array<{ repo: string; outputTail: string }> }
   | { type: 'screenshots_kept'; files: string[]; ref?: string; commit?: string; note?: string }
   /** The tester's work, in its own run. */
   | { type: 'tester_run'; what: 'acceptance_tests' | 'test_review'; runId: string }
