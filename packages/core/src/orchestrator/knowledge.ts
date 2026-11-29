@@ -48,6 +48,8 @@ interface ItemBase {
 
 export interface RuleItem extends ItemBase {
   kind: 'rule';
+  /** The levels of `scope` set by the subscription or the pack, not by the rule itself: whether the pack fits the repository. */
+  packScope?: Scope;
   /** Under the reference folder. */
   path: string;
   content: string;
@@ -213,6 +215,7 @@ export function packLayer(pack: LoadedPack, origin: Origin, scope: string[] = []
       origin,
       ...(fm.roles?.length ? { roles: fm.roles } : {}),
       scope: fm.appliesTo?.length ? [...base, fm.appliesTo] : base,
+      ...(fm.appliesTo?.length ? {} : { packScope: base }),
       required: fm.required === true,
       path: `${PACKS_SUBDIR}/${name}/${f.path}`,
       content: f.content,
@@ -359,6 +362,11 @@ export interface Selection {
   uses?: string[];
   /** Files the change touches, when known (Verify): rules about other files go to the index. */
   changedFiles?: string[];
+  /**
+   * The repository's files, when the change isn't known yet: a pack whose `applies_to` matches one
+   * of them fits the repository, and its rules with no `applies_to` of their own are read first.
+   */
+  repoFiles?: string[];
 }
 
 /** What a run is given, ready to write into the sandbox and the prompt. */
@@ -452,10 +460,12 @@ export function selectKnowledge(knowledge: Knowledge, sel: Selection, sandboxRoo
   }
 
   // Rules: read first when they are the repository's own, required, chosen for the task, or about
-  // everything (or, when the changed files are known, about one of them). The rest go in an index.
+  // everything (or, when the changed files are known, about one of them; before that, from a pack
+  // that fits the repository and with no scope of their own). The rest go in an index.
   for (const r of all.filter((i): i is RuleItem => i.kind === 'rule' && forRole(i, role))) {
     const chosen = uses.has(`rule:${r.id}`) || r.required;
-    const relevant = r.scope.length === 0 || (sel.changedFiles !== undefined && scopeMatches(r.scope, sel.changedFiles));
+    const fitsRepo = sel.changedFiles === undefined && sel.repoFiles !== undefined && !!r.packScope?.length && scopeMatches(r.packScope, sel.repoFiles);
+    const relevant = r.scope.length === 0 || fitsRepo || (sel.changedFiles !== undefined && scopeMatches(r.scope, sel.changedFiles));
     if (r.origin.layer === 'repo' || chosen || relevant) {
       const bytes = Buffer.byteLength(r.content);
       candidates.push({ rank: chosen ? 1 : r.origin.layer === 'repo' ? 4 : 5, bytes, required: r.required, file: fileOf(r.id, bytes, sha256(r.content), 'rule', r.origin), apply: () => out.rules.push(r) });
@@ -566,14 +576,22 @@ export function withKnowledge(rolePrompt: string, given: GivenKnowledge, root: s
 }
 
 /** Which of the given rules, skills and repositories the agent's tool calls read, by their paths. */
-export function knowledgeOpened(toolInputs: unknown[], root: string, given: GivenKnowledge): { offered: string[]; opened: string[] } {
+/**
+ * Which listed pack rules and read-only repositories the agent opened, from its tool calls.
+ * Pack rules given in full are named apart: their text is in the instructions, so there was
+ * nothing to open.
+ */
+export function knowledgeOpened(toolInputs: unknown[], root: string, given: GivenKnowledge): { given: string[]; offered: string[]; opened: string[] } {
   const text = toolInputs.map((i) => (typeof i === 'string' ? i : JSON.stringify(i ?? ''))).join('\n');
   const offered: Array<{ id: string; path: string }> = [
-    ...given.rules.filter((r) => r.origin.layer !== 'repo').map((r) => ({ id: `rule:${r.id}`, path: `${root}/${r.path}` })),
     ...given.ruleIndex.map((r) => ({ id: `rule:${r.id}`, path: `${root}/${r.path}` })),
     ...given.repos.map((r) => ({ id: `repo:${r.item.name}`, path: `${root}/${READ_ONLY_SUBDIR}/${r.item.name}` })),
   ];
-  return { offered: offered.map((o) => o.id), opened: offered.filter((o) => text.includes(o.path)).map((o) => o.id) };
+  return {
+    given: given.rules.filter((r) => r.origin.layer !== 'repo').map((r) => `rule:${r.id}`),
+    offered: offered.map((o) => o.id),
+    opened: offered.filter((o) => text.includes(o.path)).map((o) => o.id),
+  };
 }
 
 /** A cited rule, as the reviewer wrote it (a path in the reference folder, or an id), as a `uses` id. */

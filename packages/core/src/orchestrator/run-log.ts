@@ -12,7 +12,7 @@ export type RunLogEntry =
   | { type: 'context_pack_built'; role?: AgentRole; base?: string; files: ContextFile[]; dropped: string[]; budgetBytes: number; skillsMissing?: string[]; check?: string }
   /** On-demand skills offered to an agent run, and which of them it opened. */
   | { type: 'skills_opened'; offered: string[]; opened: string[] }
-  | { type: 'context_opened'; offered: string[]; opened: string[] }
+  | { type: 'context_opened'; given?: string[]; offered: string[]; opened: string[] }
   | { type: 'knowledge_loaded'; base: string; layers: Array<{ layer: string; pack: string; commit: string; problems?: string[] }>; overridden?: string[]; warnings?: string[]; errors?: string[] }
   | { type: 'read_only_repo_given'; name: string; source: string; commit: string; bytes: number }
   | { type: 'read_only_repo_missing'; name: string; source: string; error: string }

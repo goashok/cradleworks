@@ -2012,7 +2012,7 @@ export class Orchestrator {
   ): Promise<GivenContext> {
     const { knowledge, tree, missing, lock } = await this.#knowledge(project, sandbox, base, log);
     const root = sandbox.contextSandboxPath;
-    const given = selectKnowledge(knowledge, { role, ...(check ? { check } : {}), ...selection }, root, this.#deps.contextBudgetBytes ?? DEFAULT_CONTEXT_BUDGET_BYTES);
+    const given = selectKnowledge(knowledge, { role, ...(check ? { check } : {}), ...(selection.changedFiles ? {} : { repoFiles: tree }), ...selection }, root, this.#deps.contextBudgetBytes ?? DEFAULT_CONTEXT_BUDGET_BYTES);
     for (const rule of [...given.rules, ...given.ruleIndex]) {
       const target = join(sandbox.contextPath, rule.path);
       mkdirSync(dirname(target), { recursive: true });
@@ -2185,7 +2185,7 @@ export class Orchestrator {
     // Which pack rules and read-only repositories it read, so a rule broken but never opened shows.
     if (charge.knowledge) {
       const seen = knowledgeOpened(toolInputs, charge.knowledge.root, charge.knowledge.given);
-      if (seen.offered.length) await log.write({ type: 'context_opened', ...seen });
+      if (seen.offered.length || seen.given.length) await log.write({ type: 'context_opened', ...seen });
     }
     if (wi) await this.#emit(wi.id, [
       {

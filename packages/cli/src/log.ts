@@ -84,7 +84,13 @@ export function formatEvent(event: StoredEvent, options: LogOptions = {}): strin
     case 'context_opened': {
       const opened = (p.opened as string[] | undefined) ?? [];
       const offered = (p.offered as string[] | undefined) ?? [];
-      return line('read', `opened ${opened.length ? opened.join(', ') : 'none'} of ${offered.join(', ')}`);
+      const given = (p.given as string[] | undefined) ?? [];
+      // Before 0.2.2, rules given in full were counted as offered; such a line is printed as it was.
+      const parts = [
+        ...(given.length ? [`given in full ${given.join(', ')}`] : []),
+        ...(offered.length ? [`opened ${opened.length ? opened.join(', ') : 'none'} of ${offered.join(', ')}`] : []),
+      ];
+      return line('read', parts.join('; '));
     }
     case 'read_only_repo_given':
       return line('read-only', `${String(p.name ?? '')} @ ${String(p.commit ?? '').slice(0, 12)} (${Math.round(Number(p.bytes ?? 0) / 1024)} KB)`);

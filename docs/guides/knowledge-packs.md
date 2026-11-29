@@ -35,7 +35,7 @@ version: 3.2                     # shown in logs; the commit is what's pinned
 description: How we build Spring services
 extends: [base]                  # another pack: a folder beside this one, or { source, path, ref }
 requires: [java -version]        # commands that must succeed in the project's image
-applies_to: [services/**]        # optional: the pack's rules cover only these files
+applies_to: ["**/*.java"]        # optional: the pack's rules cover only these files
 ```
 
 A rule, or a skill's `SKILL.md`, can start with front matter that says who gets it:
@@ -187,9 +187,11 @@ The factory fetches packs itself, on its own side; nothing in the sandbox can re
 source. For each run:
 
 - **Rules** that are required, chosen for the task, or not limited by `applies_to` are given in
-  full. The rest are listed by path, description and the files they cover, for the agent to open
-  when its work gets there. The reviewer also gets in full the rules that cover the files the
-  change touched.
+  full. So are a pack's rules when the pack's own `applies_to` (or the subscription's) matches a
+  file in the repository: a pack for `**/*.java` gives its rules in full in a Java repository and
+  only lists them elsewhere. A rule with an `applies_to` of its own is listed, by path, description
+  and the files it covers, for the agent to open when its work gets there. The reviewer gets in
+  full the rules that cover the files the change touched.
 - **Skills** are offered on demand, the same as a repository's own, or given in full when they are
   required, `always`, or chosen for the task.
 - **Summaries** go to the specifier and the planner, so a spec builds on what the pack provides
@@ -265,7 +267,8 @@ and `factory drill` read it the same way runs do: point `CRADLEWORKS_ORG_PACK` a
   `factory context implementer --task <id> --prompt` for a planned task, or
   `factory context reviewer --files <path>` for a change touching that file.
 - The run log (`factory log`) and the run page in `factory console` show which packs were loaded
-  at which commits, every rule and skill given with where it came from, which listed rules and
-  repositories the agent opened, and what was left out.
+  at which commits, every rule and skill given with where it came from, and what was left out. Its
+  `read` line names the pack rules given in full, then which listed rules and repositories the
+  agent opened.
 - To see whether a pack version helped, run your [eval suite](measuring.md) before and after
   `factory packs update`.

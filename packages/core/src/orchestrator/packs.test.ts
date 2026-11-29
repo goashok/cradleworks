@@ -159,7 +159,7 @@ describe('a repository that subscribes to a pack', () => {
     expect(review.citations).toEqual([{ rule: 'rule:svc/rules/http.md', file: 'raw-client.txt', reason: 'a raw HTTP client' }]);
     const built = all.filter((e) => e.type === 'context_pack_built').map((e) => e.payload as { role: string; files: Array<{ path: string; origin?: string; listed?: string }> });
     expect(built[0]!.files.find((f) => f.path === 'svc/rules/web.md')).toMatchObject({ origin: 'pack:svc@c1', listed: 'index' });
-    expect(all.find((e) => e.type === 'context_opened')!.payload).toEqual({ offered: ['rule:svc/rules/http.md', 'rule:svc/rules/web.md', 'repo:sample'], opened: ['rule:svc/rules/web.md'] });
+    expect(all.find((e) => e.type === 'context_opened')!.payload).toEqual({ given: ['rule:svc/rules/http.md'], offered: ['rule:svc/rules/web.md', 'repo:sample'], opened: ['rule:svc/rules/web.md'] });
     expect(all.find((e) => e.type === 'read_only_repo_given')!.payload).toMatchObject({ name: 'sample', commit: 's1' });
     expect((await o.getWorkItem(workItemId))!.tasks[0]!.state).toBe('ready');
   });

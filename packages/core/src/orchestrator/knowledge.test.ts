@@ -234,7 +234,24 @@ describe('what each run is given', () => {
   it('sees which pack rules and repositories the agent read, from its tool calls', () => {
     const g = selectKnowledge(k(), { role: 'implementer' }, ROOT);
     const seen = knowledgeOpened([{ file_path: '/ctx/packs/svc/rules/web.md' }, 'ls /ctx/read-only-repos/sample/src'], ROOT, g);
-    expect(seen).toEqual({ offered: ['rule:svc/rules/always.md', 'rule:svc/rules/http.md', 'rule:svc/rules/web.md', 'repo:sample'], opened: ['rule:svc/rules/web.md', 'repo:sample'] });
+    expect(seen).toEqual({ given: ['rule:svc/rules/always.md', 'rule:svc/rules/http.md'], offered: ['rule:svc/rules/web.md', 'repo:sample'], opened: ['rule:svc/rules/web.md', 'repo:sample'] });
+  });
+
+  it("reads first the rules of a pack whose applies_to fits the repository, but not a rule's own scope", () => {
+    const node = packLayer(
+      pack({ 'rules/ts.md': '# No any', 'rules/deps.md': '---\napplies_to: ["**/package.json"]\n---\n# Pin versions' }, { name: 'node', appliesTo: ['**/*.ts', '**/*.js'] }),
+      { layer: 'org', pack: 'node', commit: 'c1' },
+    );
+    const k = mergeKnowledge([node, repo()]);
+    const js = selectKnowledge(k, { role: 'implementer', repoFiles: ['src/app.js', 'package.json'] }, ROOT);
+    expect(js.rules.map((r) => r.id)).toEqual(['node/rules/ts.md']);
+    expect(js.ruleIndex.map((r) => r.id)).toEqual(['node/rules/deps.md']);
+    const java = selectKnowledge(k, { role: 'implementer', repoFiles: ['src/main/App.java', 'pom.xml'] }, ROOT);
+    expect(java.rules).toEqual([]);
+    expect(java.ruleIndex.map((r) => r.id)).toEqual(['node/rules/deps.md', 'node/rules/ts.md']);
+    // Once the change is known, it decides, not the repository.
+    const review = selectKnowledge(k, { role: 'reviewer', changedFiles: ['README.md'], repoFiles: ['src/app.js'] }, ROOT);
+    expect(review.rules).toEqual([]);
   });
 
   it('turns a rule a reviewer cited, by path or id, into its id', () => {

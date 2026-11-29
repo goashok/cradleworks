@@ -568,8 +568,10 @@ function environment(events: StoredEvent[]): string {
     } else if (e.type === 'context_opened') {
       const offered = (p.offered as string[] | undefined) ?? [];
       const opened = (p.opened as string[] | undefined) ?? [];
+      const given = (p.given as string[] | undefined) ?? [];
       const unopened = offered.filter((s) => !opened.includes(s));
-      rows.push(`<li>Pack rules and repositories the agent read: ${opened.length ? opened.map((s) => `<code>${esc(s)}</code>`).join(', ') : 'none'}${unopened.length ? `; not read: ${unopened.map((s) => `<code>${esc(s)}</code>`).join(', ')}` : ''}</li>`);
+      if (given.length) rows.push(`<li>Pack rules given in full: ${given.map((s) => `<code>${esc(s)}</code>`).join(', ')}</li>`);
+      if (offered.length) rows.push(`<li>Listed pack rules and repositories the agent read: ${opened.length ? opened.map((s) => `<code>${esc(s)}</code>`).join(', ') : 'none'}${unopened.length ? `; not read: ${unopened.map((s) => `<code>${esc(s)}</code>`).join(', ')}` : ''}</li>`);
     } else if (e.type === 'read_only_repo_missing') {
       rows.push(`<li class="bad-t">Read-only repository <code>${esc(p.name)}</code> not given: ${esc(p.error)}</li>`);
     } else if (e.type === 'network_decisions') {
