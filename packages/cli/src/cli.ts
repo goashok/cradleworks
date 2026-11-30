@@ -6,7 +6,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { ConfigError, DENIED_COMMANDS, KNOWN_CI_PATHS, KNOWN_SECRET_PATTERNS, loadProjectConfig } from '@cradleworks/config';
-import { Orchestrator, WorkItemRepository, type Evidence, type Progress, type Project, type Task, type TaskOutcome, type WorkItem, type WorkProgress } from '@cradleworks/core';
+import { BREAKDOWN_LABEL, Orchestrator, WorkItemRepository, type Evidence, type Progress, type Project, type Task, type TaskOutcome, type WorkItem, type WorkProgress } from '@cradleworks/core';
 import { AGENT_ROLES, type AgentRole, type AgentRuntime, type CI, type KnowledgeRef, type StateStore, type Tracker } from '@cradleworks/interfaces';
 import { findDocker } from '@cradleworks/adapter-local';
 import { openStore } from './store.ts';
@@ -63,6 +63,10 @@ export async function run(argv: string[], io: CliEnv): Promise<number> {
         return await verify(rest, io);
       case 'cancel':
         return await cancel(rest, io);
+      case 'request':
+        return await requestCommand(rest, io);
+      case 'breakdown':
+        return await breakdownCommand(rest, io);
       case 'sync':
         return await sync(rest, io);
       case 'watch':
@@ -128,6 +132,15 @@ const USAGE = `Usage:
   factory submit <task.md> [--base <branch>] [--build-only]
                                     Build a hand-written task, open a pull request, verify it,
                                     rework it until it passes, and stop at the change gate
+  factory request <title> [--body <text> | --body-file <file>] [--breakdown] [--label <name>] [--json]
+                                    Open an issue for the factory, labelled "factory" (by default).
+                                    With --breakdown, the factory proposes smaller requests instead
+                                    of building it
+  factory request --breakdown --instead-of <id>
+                                    Ask for a breakdown of a request that is too big, and cancel it
+  factory breakdown submit <id> <n> [--anyway] [--json]
+                                    Open request <n> of an approved breakdown as an issue of its
+                                    own; it waits for the requests it comes after, unless --anyway
   factory status [<id>]             List work items, or show one with its evidence
   factory approve <id> [--merge] [--reason <text>]
                                     Pass a ready task through the change gate (and merge it),
@@ -757,6 +770,78 @@ async function decideWorkItemGate(positionals: string[], io: CliEnv, verdict: 'a
   }
 }
 
+/**
+ * Opens an issue for the factory: to build, or with --breakdown to split into smaller requests.
+ * Run by a hosted console for a signed-in person, it records them (CRADLEWORKS_ACTOR) as asking.
+ */
+async function requestCommand(args: string[], io: CliEnv): Promise<number> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { body: { type: 'string' }, 'body-file': { type: 'string' }, breakdown: { type: 'boolean' }, 'instead-of': { type: 'string' }, label: { type: 'string' }, json: { type: 'boolean' } },
+  });
+  const insteadOf = values['instead-of']?.trim();
+  if (insteadOf && !values.breakdown) throw new UsageError('--instead-of asks for a breakdown of a request: add --breakdown');
+  if (values.body !== undefined && values['body-file']) throw new UsageError('give --body or --body-file, not both');
+  if (!insteadOf && positionals.length !== 1) throw new UsageError('request takes the title, in quotes: factory request "Port the city lookup" --body "…"');
+  const ctx = await openProject(io);
+  try {
+    const tracker = ctx.tracker;
+    if (!tracker) throw new UsageError('this project has no tracker (adapters.tracker), so there is nowhere to open a request');
+    if (!tracker.create) throw new UsageError(`the ${tracker.id} tracker can't open issues from here; open the issue there, labelled "${values.label?.trim() || 'factory'}"${values.breakdown ? ` and "${BREAKDOWN_LABEL}"` : ''}`);
+    let title = positionals[0]?.trim() ?? '';
+    let body = values['body-file'] ? readFileSync(resolve(io.cwd, values['body-file']), 'utf8') : (values.body ?? '');
+    const replaced = insteadOf ? await ctx.repository.load(insteadOf) : undefined;
+    if (insteadOf) {
+      if (!replaced) throw new UsageError(`no work item ${insteadOf}`);
+      if (replaced.kind === 'breakdown') throw new UsageError(`${insteadOf} is a breakdown already`);
+      if (['merged', 'failed', 'cancelled'].includes(replaced.state)) throw new UsageError(`${insteadOf} is ${replaced.state}; only open work can be broken down instead`);
+      if (replaced.tasks.some((t) => t.state === 'merged')) throw new UsageError(`${insteadOf} has merged work; break down what is left in a new request instead`);
+      const original = await tracker.getItem(replaced.source);
+      title ||= original.title;
+      body ||= `${original.body.trim()}\n\n---\nBroken down instead of ${original.ref.url}, which was too big for one request.`;
+    }
+    if (!title) throw new UsageError('the request needs a title');
+    const actor = io.env.CRADLEWORKS_ACTOR?.trim();
+    const labels = [values.label?.trim() || 'factory', ...(values.breakdown ? [BREAKDOWN_LABEL] : [])];
+    const ref = await tracker.create(ctx.project.repo.id, { title, body, labels, ...(actor ? { onBehalfOf: actor } : {}) });
+    if (replaced) {
+      const reason = `broken down instead, in ${ref.url}`;
+      await ctx.orchestrator.cancelWorkItem(replaced.id, reason, ctx.project);
+      await tracker.comment(replaced.source, `Cancelled: ${reason}.`).catch(() => undefined);
+    }
+    if (values.json) io.stdout(`${JSON.stringify({ id: ref.id, url: ref.url, breakdown: !!values.breakdown, ...(replaced ? { cancelled: replaced.id } : {}) })}\n`);
+    else io.stdout(`Opened ${ref.url}${values.breakdown ? ', to break down into smaller requests' : ''}. The factory takes it up at its next pass.${replaced ? ` Cancelled ${replaced.id}.` : ''}\n`);
+    return 0;
+  } finally {
+    await ctx.close();
+  }
+}
+
+async function breakdownCommand(args: string[], io: CliEnv): Promise<number> {
+  const [sub, ...rest] = args;
+  if (sub !== 'submit') throw new UsageError('breakdown takes "submit <id> <n>"');
+  const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { anyway: { type: 'boolean' }, json: { type: 'boolean' } } });
+  const [id, which] = positionals;
+  const n = Number(which);
+  if (!id || !Number.isInteger(n) || n < 1 || positionals.length > 2) throw new UsageError('breakdown submit takes a work item id and the number of a request in it: factory breakdown submit wi_… 2');
+  const ctx = await openProject(io);
+  try {
+    const { wi } = await findTarget(ctx.repository, ctx.store, id);
+    const by = await requester(ctx.repoRoot, io);
+    const created = await ctx.orchestrator
+      .submitBreakdownItem(ctx.project, wi.id, n, { by, anyway: values.anyway ?? false })
+      .catch((error: unknown) => {
+        throw new UsageError(error instanceof Error ? error.message : String(error));
+      });
+    if (values.json) io.stdout(`${JSON.stringify({ n, ...created })}\n`);
+    else io.stdout(`Submitted request ${n} as ${created.url}. The factory takes it up at its next pass.\n`);
+    return 0;
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function cancel(args: string[], io: CliEnv): Promise<number> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { reason: { type: 'string' } } });
   const [id] = positionals;
@@ -1014,6 +1099,13 @@ function describe(wi: WorkItem): string {
     lines.push('', 'Questions asked');
     wi.specQuestions.forEach((q, i) => lines.push(`  ${i + 1}. ${q}`));
   }
+  if (wi.breakdown) {
+    const b = wi.breakdown;
+    lines.push('', 'Breakdown', `  version ${b.version}, ${b.approved ? 'approved' : 'not approved yet'}`, ...b.summary.split('\n').map((l) => `  ${l}`), '');
+    for (const item of b.items) lines.push(`  ${String(item.n).padStart(2)}. ${item.title}  (${item.size}${item.dependsOn.length ? `, after ${item.dependsOn.join(', ')}` : ''})${item.submitted ? `  submitted: ${item.submitted.item.url}` : ''}`);
+    if (wi.state === 'awaiting_spec_approval') lines.push(`  next  /approve or /reject <reason> on the issue, or factory approve|reject ${wi.id}`);
+    else if (wi.state === 'broken_down' && b.items.some((i) => !i.submitted)) lines.push(`  next  /submit <n> on the issue, or factory breakdown submit ${wi.id} <n>`);
+  }
   if (wi.spec) {
     lines.push('', 'Spec', `  ${wi.spec.specId} version ${wi.spec.version}, ${wi.spec.approved ? 'approved' : 'not approved yet'}`);
     if (wi.state === 'awaiting_spec_approval') lines.push(`  next  /approve or /reject <reason> on the issue, or factory approve|reject ${wi.id}`);
@@ -1199,6 +1291,10 @@ function printWorkProgress(io: CliEnv, prefix: string, p: WorkProgress): void {
       return say(`the spec agent asked ${p.questions.length} question${p.questions.length > 1 ? 's' : ''} on the issue; waiting for an answer`);
     case 'spec':
       return say(`spec v${p.version}: ${p.title} (${p.criteria} acceptance criteria)`);
+    case 'breakdown':
+      return say(`breakdown v${p.version}: ${p.requests} request${p.requests > 1 ? 's' : ''} proposed`);
+    case 'submitted':
+      return say(`submitted request ${p.n}: ${p.url}`);
     case 'decided':
       return say(`${p.gate} ${p.verdict} (${p.mode}) by ${p.by}${p.verdict === 'rejected' ? `: ${p.reason}` : ''}`);
     case 'planned':

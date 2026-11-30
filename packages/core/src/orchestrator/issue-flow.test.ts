@@ -19,6 +19,7 @@ import {
 import type { AgentRunRequest } from '@cradleworks/interfaces';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ProjectConfig } from '../config/types.ts';
+import { BREAKDOWN_LABEL, checkBreakdown, MAX_BREAKDOWN_ITEMS, parseBreakdown } from './breakdown.ts';
 import { checkPlan, commandsAfter, parseFollowUps, parsePlan, parseSpecAnswer, testerPrompt } from './issue-flow.ts';
 import { Orchestrator, WorkItemRepository, type Project, type WorkProgress } from './index.ts';
 
@@ -78,7 +79,7 @@ beforeEach(async () => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 type Role = AgentRunRequest['profile']['role'];
-type Scripts = Partial<Record<Role | 'spec_check' | 'plan_check', (req: AgentRunRequest, n: number) => ScriptStep[]>>;
+type Scripts = Partial<Record<Role | 'spec_check' | 'plan_check' | 'breakdown_check', (req: AgentRunRequest, n: number) => ScriptStep[]>>;
 
 /**
  * `direct`: source control that can't keep a branch per work item, so every task merges into the
@@ -91,6 +92,7 @@ function orchestrator(scripts: Scripts = {}, store = new InMemoryStateStore(), o
     planner: () => [json(PLAN)],
     spec_check: () => [APPROVED],
     plan_check: () => [APPROVED],
+    breakdown_check: () => [APPROVED],
     reviewer: () => [PASS],
     tester: (req) => {
       const file = Object.entries(FILE).find(([title]) => req.input.includes(`# Task: ${title}`))?.[1] ?? 'none.txt';
@@ -103,7 +105,8 @@ function orchestrator(scripts: Scripts = {}, store = new InMemoryStateStore(), o
   };
   const runtime = new ScriptedAgentRuntime((req) => {
     requests.push(req);
-    const key: keyof Scripts = req.profile.role === 'reviewer' && req.input.startsWith('# Spec check') ? 'spec_check' : req.profile.role === 'reviewer' && req.input.startsWith('# Plan check') ? 'plan_check' : req.profile.role;
+    const check = req.profile.role === 'reviewer' ? /^# (Spec|Plan|Breakdown) check/.exec(req.input)?.[1] : undefined;
+    const key: keyof Scripts = check ? (`${check.toLowerCase()}_check` as keyof Scripts) : req.profile.role;
     const n = (counts.get(key) ?? 0) + 1;
     counts.set(key, n);
     return (scripts[key] ?? defaults[key])(req, n);
@@ -798,5 +801,126 @@ describe('issue flow parsing', () => {
       { kind: 'approve', by: 'kim', note: 'ship it' },
     ]);
     expect(commandsAfter(comments, '<!-- cradleworks:spec:3 -->')).toEqual([]);
+  });
+});
+
+describe('breakdown', () => {
+  const BREAKDOWN = {
+    summary: 'A shop with orders today. Exports come first, then the summary built on them.',
+    requests: [
+      { title: 'Export orders as a file', body: 'Add an export of orders, as `export.txt`.', size: 'small', depends_on: [] },
+      { title: 'Summarise the export', body: 'Add a summary of the export, as `summary.txt`.', size: 'small', depends_on: [1] },
+    ],
+  };
+  const bigIssue = (labels = ['factory', BREAKDOWN_LABEL], onBehalfOf?: string) =>
+    tracker.addItem({ project: 'acme/shop', title: 'Rework the shop', body: 'Move the shop to the new way of doing things.', author: 'alex', labels, ...(onBehalfOf ? { onBehalfOf } : {}) });
+  const comments = async (ref: { id: string; url: string }) => (await tracker.getItem(ref)).comments.filter((c) => c.byFactory).map((c) => c.body);
+
+  it('proposes requests instead of building, takes a note for a new version, and submits each one when asked', async () => {
+    let inputs: string[] = [];
+    const o = orchestrator({
+      specifier: (req) => {
+        if (!req.input.startsWith('# Request to break down')) return [json(SPEC)];
+        inputs = [...inputs, req.input];
+        return [json(BREAKDOWN)];
+      },
+    });
+    const ref = bigIssue(['factory', BREAKDOWN_LABEL], 'Jordan Lee');
+    const { workItemId } = await o.receiveItem(project, ref);
+    expect((await o.getWorkItem(workItemId))!).toMatchObject({ kind: 'breakdown', requester: 'Jordan Lee' });
+
+    expect(await o.runWorkItem(project, workItemId)).toMatchObject({ state: 'awaiting_spec_approval', waitingFor: expect.stringContaining('breakdown approval') });
+    expect((await comments(ref)).at(-1)).toContain('## Breakdown, version 1: 2 requests');
+    expect((await comments(ref)).at(-1)).toContain('#### 2. Summarise the export');
+    // Nothing is planned or built from a breakdown.
+    expect(roles()).toEqual(['specifier']);
+    expect(requests[0]!.input).toContain('# Request to break down: Rework the shop');
+
+    tracker.addComment(ref, 'sam', '/reject Name the files each request adds.');
+    await o.runWorkItem(project, workItemId);
+    expect(inputs[1]).toContain('Name the files each request adds.');
+    expect(inputs[1]).toContain('## Your previous breakdown (version 1)');
+    expect((await o.getWorkItem(workItemId))!.breakdown).toMatchObject({ version: 2, approved: false });
+
+    tracker.addComment(ref, 'sam', '/approve');
+    expect(await o.runWorkItem(project, workItemId)).toMatchObject({ state: 'broken_down', waitingFor: '2 requests to submit: /submit <n> on the issue' });
+    expect((await comments(ref)).at(-1)).toContain('**Breakdown approved.**');
+
+    // Request 2 comes after 1, which hasn't merged; someone without write access is refused.
+    tracker.addComment(ref, 'sam', '/submit 2');
+    tracker.addComment(ref, 'mallory', '/submit 1');
+    await o.runWorkItem(project, workItemId);
+    const said = await comments(ref);
+    expect(said.at(-2)).toContain('request 2 was not submitted: request 2 comes after 1 ("Export orders as a file"), which has not merged yet');
+    expect(said.at(-1)).toContain('@mallory: only people with write access can submit requests.');
+
+    tracker.addComment(ref, 'sam', '/submit 1');
+    await o.runWorkItem(project, workItemId);
+    await o.runWorkItem(project, workItemId); // answered once, not again
+    const wi = (await o.getWorkItem(workItemId))!;
+    const opened = wi.breakdown!.items[0]!.submitted!;
+    expect(opened.by).toBe('sam');
+    expect((await comments(ref)).filter((c) => c.includes('Submitted request 1, "Export orders as a file", for sam: '))).toHaveLength(1);
+    const first = await tracker.getItem(opened.item);
+    expect(first).toMatchObject({ title: 'Export orders as a file', labels: ['factory'] });
+    expect(first.body).toContain('Add an export of orders, as `export.txt`.');
+    expect(first.body).toContain(`Request 1 of 2 of the breakdown "Rework the shop": ${ref.url}`);
+
+    // The submitted request is an ordinary one: built, and once it merges, request 2 can follow.
+    const { workItemId: firstId } = await o.receiveItem(project, opened.item);
+    await o.runWorkItem(project, firstId);
+    tracker.addComment(opened.item, 'sam', '/approve');
+    expect((await o.runWorkItem(project, firstId)).state).toBe('merged');
+    const second = await o.submitBreakdownItem(project, workItemId, 2, { by: 'sam', onBehalfOf: 'Jordan Lee' });
+    expect((await tracker.getItem({ id: second.id, url: second.url })).onBehalfOf).toBe('Jordan Lee');
+    expect((await comments(ref)).at(-1)).toBe(`Submitted request 2, "Summarise the export", for Jordan Lee (through sam): ${second.url}`);
+    expect(await o.runWorkItem(project, workItemId)).toMatchObject({ state: 'broken_down', waitingFor: 'nothing: every request was submitted' });
+    await expect(o.submitBreakdownItem(project, workItemId, 2, { by: 'sam' })).rejects.toThrow('request 2 was submitted already');
+  });
+
+  it('submits a request before the ones it comes after when asked to, and refuses before approval', async () => {
+    const o = orchestrator({ specifier: () => [json(BREAKDOWN)] });
+    const ref = bigIssue();
+    const { workItemId } = await o.receiveItem(project, ref);
+    await o.runWorkItem(project, workItemId);
+    await expect(o.submitBreakdownItem(project, workItemId, 1, { by: 'sam' })).rejects.toThrow('requests can be submitted once it is approved');
+    await o.decideWorkItemGate(workItemId, { by: 'Jordan Lee', verdict: 'approved' });
+    expect((await comments(ref)).slice(-2)).toEqual([expect.stringContaining('**Breakdown approved** by Jordan Lee.'), expect.stringContaining('/submit 1')]);
+    tracker.addComment(ref, 'sam', '/submit 2 anyway');
+    await o.runWorkItem(project, workItemId);
+    expect((await o.getWorkItem(workItemId))!.breakdown!.items[1]!.submitted?.by).toBe('sam');
+    await expect(o.submitBreakdownItem(project, workItemId, 3, { by: 'sam' })).rejects.toThrow('the breakdown has no request 3; it has 1 to 2');
+  });
+
+  it('lets a checker agent decide when spec approval is ai, and asks again when the answer breaks the rules', async () => {
+    project = { ...project, config: { ...baseConfig, gates: { ...baseConfig.gates, specApproval: 'ai' } } };
+    const bad = { summary: 'x', requests: [{ title: 'Second first', body: 'b', size: 'small', depends_on: [2] }, { title: 'First', body: 'b', size: 'small', depends_on: [] }] };
+    const o = orchestrator({ specifier: (_req, n) => [json(n === 1 ? bad : BREAKDOWN)] });
+    const ref = bigIssue();
+    const { workItemId } = await o.receiveItem(project, ref);
+    expect((await o.runWorkItem(project, workItemId)).state).toBe('broken_down');
+    expect(requests[1]!.input).toContain('request 1 depends on 2; it may only depend on requests before it');
+    expect(roles()).toEqual(['specifier', 'specifier', 'reviewer']);
+    expect(requests[2]!.input).toContain('# Breakdown check');
+    expect((await comments(ref)).some((c) => c.includes('**Breakdown check passed**'))).toBe(true);
+  });
+
+  it('says a request whose plan has too many tasks is better broken down', async () => {
+    const tasks = Array.from({ length: 9 }, (_, i) => ({ key: `t${i}`, title: `Task ${i}`, description: 'd', size: 'small', depends_on: [], criteria: [1] }));
+    const o = orchestrator({ planner: () => [json({ tasks })] });
+    const ref = issue();
+    const { workItemId } = await o.receiveItem(project, ref);
+    await o.runWorkItem(project, workItemId);
+    tracker.addComment(ref, 'sam', '/approve');
+    expect(await o.runWorkItem(project, workItemId)).toMatchObject({ state: 'blocked', waitingFor: expect.stringContaining(`open it again with the \`${BREAKDOWN_LABEL}\` label as well`) });
+  });
+
+  it('checks a breakdown: numbered in order, titled, at most the limit', () => {
+    const item = { title: 't', body: 'b', size: 'small' as const, dependsOn: [] as number[] };
+    expect(checkBreakdown({ summary: 's', items: [item, { ...item, dependsOn: [1] }] })).toEqual([]);
+    expect(checkBreakdown({ summary: '', items: [{ ...item, title: '', dependsOn: [1] }] })).toEqual(['the summary is empty', 'request 1 has no title', 'request 1 depends on 1; it may only depend on requests before it']);
+    expect(checkBreakdown({ summary: 's', items: Array.from({ length: MAX_BREAKDOWN_ITEMS + 1 }, () => item) })[0]).toBe(`the breakdown has ${MAX_BREAKDOWN_ITEMS + 1} requests; at most ${MAX_BREAKDOWN_ITEMS}`);
+    expect(parseBreakdown('```json\n{"summary": "s", "requests": [{"title": "t", "body": "b", "size": "huge", "depends_on": [1, "x"]}]}\n```')).toEqual({ summary: 's', items: [{ title: 't', body: 'b', size: 'medium', dependsOn: [1] }] });
+    expect(parseBreakdown('no json here')).toBeUndefined();
   });
 });

@@ -36,6 +36,7 @@ export function applyEvent(current: WorkItem | undefined, event: WorkItemEvent):
       state: 'received',
       maxReworkLoops: event.maxReworkLoops,
       ...(event.baseBranch ? { baseBranch: event.baseBranch } : {}),
+      ...(event.kind ? { kind: event.kind } : {}),
       proposedTasks: [],
       spentUsd: 0,
       tasks: [],
@@ -86,6 +87,32 @@ function mutate(wi: WorkItem, event: WorkItemEvent): void {
       wi.spec = { specId: event.specId, version: event.version, approved: false };
       wi.state = 'awaiting_spec_approval';
       return;
+
+    case 'breakdown_drafted': {
+      expectState(wi, ['specifying'], fail);
+      if (wi.kind !== 'breakdown') fail('only a breakdown request is broken down');
+      if (wi.breakdown && event.version <= wi.breakdown.version) fail(`breakdown version must increase past ${wi.breakdown.version}`);
+      if (event.items.length === 0) fail('a breakdown needs at least one item');
+      event.items.forEach((item, i) => {
+        for (const d of item.dependsOn) if (!Number.isInteger(d) || d < 1 || d > i) fail(`item ${i + 1} can only come after items before it, not ${d}`);
+      });
+      wi.breakdown = {
+        version: event.version,
+        summary: event.summary,
+        items: event.items.map((item, i) => ({ n: i + 1, title: item.title, body: item.body, dependsOn: [...item.dependsOn], size: item.size })),
+        approved: false,
+      };
+      wi.state = 'awaiting_spec_approval';
+      return;
+    }
+
+    case 'breakdown_item_submitted': {
+      expectState(wi, ['broken_down'], fail);
+      const item = wi.breakdown?.items.find((i) => i.n === event.n) ?? fail(`the breakdown has no item ${event.n}`);
+      if (item.submitted) fail(`item ${event.n} was submitted already`);
+      item.submitted = { item: event.item, by: event.by, at: event.at };
+      return;
+    }
 
     case 'spec_questions_asked':
       expectState(wi, ['specifying'], fail);
@@ -399,6 +426,19 @@ function decideGate(
   switch (event.gate) {
     case 'spec_approval': {
       expectState(wi, ['awaiting_spec_approval'], fail);
+      if (wi.kind === 'breakdown') {
+        // A breakdown's decision is on the breakdown itself, named by the work item.
+        const breakdown = wi.breakdown ?? fail('no breakdown to approve');
+        if (event.subjectId !== wi.id) fail(`gate is for ${event.subjectId}, not work item ${wi.id}`);
+        record();
+        if (event.verdict === 'approved') {
+          breakdown.approved = true;
+          wi.state = 'broken_down';
+        } else {
+          wi.state = 'specifying';
+        }
+        return;
+      }
       const spec = wi.spec ?? fail('no spec to approve');
       if (event.subjectId !== spec.specId) fail(`gate is for spec ${event.subjectId}, not ${spec.specId}`);
       record();

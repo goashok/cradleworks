@@ -3,9 +3,9 @@
 // measuring. It is the entry point of the published package (`cradleworks/hosting`); everything
 // else in the package may change between versions without notice.
 
-export { run, commandFor, defaultRegistry } from './index.ts';
+export { run, commandFor, requestCommandFor, defaultRegistry } from './index.ts';
 export { PostgresStateStore } from '@cradleworks/store-postgres';
-export { WorkItemRepository, EventSpecStore } from '@cradleworks/core';
+export { BREAKDOWN_LABEL, WorkItemRepository, EventSpecStore } from '@cradleworks/core';
 export { costByRun, headline, story, taskState, waitsForPerson } from './console-view.ts';
 export { needsPerson } from './console-dashboard.ts';
 export { formatLog } from './log.ts';

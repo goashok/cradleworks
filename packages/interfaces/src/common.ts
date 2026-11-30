@@ -48,6 +48,8 @@ export type FactoryStatus =
   | 'received'
   | 'specifying'
   | 'awaiting_spec_approval'
+  /** A breakdown was approved: its proposed requests wait to be submitted, one at a time. */
+  | 'broken_down'
   | 'planning'
   | 'in_progress'
   | 'awaiting_change_approval'

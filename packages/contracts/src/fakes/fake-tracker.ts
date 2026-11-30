@@ -1,7 +1,7 @@
 // An in-memory tracker for tests: items, comments, labels and approvers are set up by the
 // test; watch polls the in-memory state.
 
-import { AdapterError, type CommentRef, type FactoryStatus, type Identity, type ItemRef, type Tracker, type TrackerEvent, type TrackerItem, type TrackerLink, type WatchQuery } from '@cradleworks/interfaces';
+import { AdapterError, type CommentRef, type FactoryStatus, type Identity, type ItemRef, type NewItem, type Tracker, type TrackerEvent, type TrackerItem, type TrackerLink, type WatchQuery } from '@cradleworks/interfaces';
 
 export interface FakeTrackerOptions {
   /** Poll interval of `watch`. Default 5 ms. */
@@ -24,7 +24,7 @@ export class FakeTracker implements Tracker {
     this.#clock = options.clock ?? (() => new Date().toISOString());
   }
 
-  addItem(input: { project: string; title: string; body: string; author: string; labels?: string[] }): ItemRef {
+  addItem(input: { project: string; title: string; body: string; author: string; labels?: string[]; onBehalfOf?: string }): ItemRef {
     const n = ++this.#n;
     const ref = { id: `${input.project}#${n}`, url: `https://tracker.invalid/${input.project}/issues/${n}` };
     this.#items.set(ref.id, {
@@ -34,6 +34,7 @@ export class FakeTracker implements Tracker {
       body: input.body,
       author: { name: input.author, handle: input.author },
       labels: [...(input.labels ?? [])],
+      ...(input.onBehalfOf ? { onBehalfOf: input.onBehalfOf } : {}),
       state: 'open',
       createdAt: this.#clock(),
       comments: [],
@@ -115,6 +116,11 @@ export class FakeTracker implements Tracker {
   async getItem(item: ItemRef): Promise<TrackerItem> {
     const { project: _p, links: _l, statuses: _s, ...it } = this.#get(item, 'getItem');
     return structuredClone(it);
+  }
+
+  /** Opened by the factory itself, as a console's app would open it for a person. */
+  async create(project: string, input: NewItem): Promise<ItemRef> {
+    return this.addItem({ project, title: input.title, body: input.body, author: this.factory.handle!, labels: input.labels, ...(input.onBehalfOf ? { onBehalfOf: input.onBehalfOf } : {}) });
   }
 
   async comment(item: ItemRef, body: string): Promise<CommentRef> {

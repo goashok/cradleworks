@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createBareRepo, git, ScriptedAgentRuntime } from '@cradleworks/contracts/fakes';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { commandFor, esc, sameOrigin, startConsole, workItemPage } from './console.ts';
-import { defaultRegistry, run, type Registry } from './index.ts';
+import { defaultRegistry, requestCommandFor, run, type Registry } from './index.ts';
 
 const FACTORY_YAML = `project: demo
 adapters: { scm: local-git, ci: none, tracker: none, sandbox: process, runtime: scripted }
@@ -142,6 +142,18 @@ describe('console helpers', () => {
     expect(commandFor({ action: 'merge', id: 'wi_1' })).toBeUndefined();
     expect(commandFor({ action: 'approve_merge', id: 'wi_1' })).toBeUndefined();
     expect(commandFor({ action: 'delete', id: 'wi_1' })).toBeUndefined();
+    expect(commandFor({ action: 'submit_request', id: 'wi_1', n: '2' })).toEqual(['breakdown', 'submit', 'wi_1', '2']);
+    expect(commandFor({ action: 'submit_request', id: 'wi_1', n: '2', anyway: 'yes' })).toEqual(['breakdown', 'submit', 'wi_1', '2', '--anyway']);
+    expect(commandFor({ action: 'submit_request', id: 'wi_1', n: '0' })).toBeUndefined();
+    expect(commandFor({ action: 'submit_request', id: 'task_1', n: '1' })).toBeUndefined();
+    expect(commandFor({ action: 'break_down_instead', id: 'wi_1' })).toEqual(['request', '--breakdown', '--instead-of', 'wi_1']);
+  });
+
+  it('turns a new request into the command that opens it, with no way to slip in an option', () => {
+    expect(requestCommandFor({ title: 'Port the city lookup', body: 'Same as City.java.', kind: 'build' })).toEqual(['request', '--body=Same as City.java.', '--json', '--', 'Port the city lookup']);
+    expect(requestCommandFor({ title: '--breakdown', body: '--label x', kind: 'breakdown' })).toEqual(['request', '--body=--label x', '--breakdown', '--json', '--', '--breakdown']);
+    expect(requestCommandFor({ title: ' ', kind: 'build' })).toBeUndefined();
+    expect(requestCommandFor({ title: 'x', kind: 'deploy' })).toBeUndefined();
   });
 
   it('accepts a form only from this console', () => {

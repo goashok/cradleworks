@@ -13,6 +13,7 @@ export {
   type WorkProgress,
 } from './orchestrator.ts';
 export * from './issue-flow.ts';
+export { BREAKDOWN_LABEL, breakdownMarkdown, MAX_BREAKDOWN_ITEMS } from './breakdown.ts';
 export { EventSpecStore } from './spec-store.ts';
 export { combine, evidenceMarkdown, orderedCommands, parseReview, reworkFeedback, runChecks, waitForCi, type CiWaitOptions } from './verify.ts';
 export { WorkItemRepository, SNAPSHOT_EVERY } from './work-item-repository.ts';

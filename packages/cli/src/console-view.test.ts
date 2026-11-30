@@ -1,7 +1,7 @@
 import type { StoredEvent } from '@cradleworks/interfaces';
 import type { Task, WorkItem } from '@cradleworks/core';
 import { describe, expect, it } from 'vitest';
-import { headline, runBody, specSection, story, taskCard, withoutAnswer } from './console-view.ts';
+import { breakdownSection, headline, runBody, specSection, steps, story, taskCard, withoutAnswer } from './console-view.ts';
 
 const task = (over: Partial<Task> = {}): Task => ({ id: 'task_1', specId: 'spec_1', title: 'Add export', dependsOn: [], size: 'small', state: 'building', reworkLoops: 0, gateReworks: 0, extraLoops: 0, changeApproved: false, spentUsd: 0.4, ...over });
 const wi = (over: Partial<WorkItem> = {}): WorkItem => ({
@@ -163,5 +163,29 @@ describe('agent checks in the evidence', () => {
     expect(html).toContain('raw SQL in &lt;db&gt;');
     expect(html).toContain('title="no known-bad drill cases">advisory: reported, doesn\'t send back');
     expect(html).toContain('<li>it reached its ceiling</li>');
+  });
+});
+
+describe('a breakdown in the console', () => {
+  const items = [
+    { n: 1, title: 'Skeleton', body: 'A new app beside the old one.', dependsOn: [], size: 'small' as const, submitted: { item: { id: 'o/r#2', url: 'https://example.com/2' }, by: 'sam', at: '2026-11-23T11:00:00Z' } },
+    { n: 2, title: 'City lookup', body: 'Port City.java.', dependsOn: [1], size: 'medium' as const },
+  ];
+  const broken = (approved: boolean) => wi({ kind: 'breakdown', state: approved ? 'broken_down' : 'awaiting_spec_approval', breakdown: { version: 2, summary: 'A Play app today.', items, approved } });
+
+  it('says what waits on whom, and shows each request with where it stands', () => {
+    expect(headline(broken(false))).toEqual({ text: 'The breakdown proposes 2 requests, and waits for someone to approve it or send it back.', tone: 'wait', needsYou: true });
+    expect(headline(broken(true)).text).toBe('Approved. 1 of 2 requests submitted; submit the next when you are ready.');
+    expect(steps(broken(true))).toBe('<ol class="steps"><li class="done">Request</li><li class="done">Breakdown</li><li class="now">Submit requests</li></ol>');
+    const waits: number[][] = [];
+    const html = breakdownSection(broken(true), (n, w) => (waits.push([n, ...w]), `<button>Submit ${n}</button>`));
+    breakdownSection(broken(true), (n, w) => (waits.push([n, ...w]), ''), new Set([1]));
+    expect(html).toContain('<h2>Breakdown, version 2</h2>');
+    expect(html).toContain('Submitted: <a href="https://example.com/2"');
+    expect(html).toContain('<button>Submit 2</button>');
+    // Request 2 waits on 1 until 1's work merges, not just until it is submitted.
+    expect(waits).toEqual([[2, 1], [2]]);
+    expect(breakdownSection(broken(false), () => '<button>x</button>')).not.toContain('<button>');
+    expect(story(broken(true), [ev('breakdown_drafted', { version: 1, items: [{}, {}] }), ev('breakdown_item_submitted', { n: 1, by: 'sam' })]).map((l) => l.text)).toEqual(['Breakdown version 1 written: 2 requests proposed.', 'Request 1 submitted by sam.']);
   });
 });

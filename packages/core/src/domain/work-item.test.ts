@@ -412,3 +412,25 @@ describe('M3: questions, repos, acceptance tests, interruptions', () => {
     expect(applyEvent(wi, ev({ type: 'task_rework_started', taskId: 't1' })).tasks[0]!.state).toBe('building');
   });
 });
+
+describe('breakdown', () => {
+  const asBreakdown = () => ({ ...received(), kind: 'breakdown' as const }) as WorkItemEvent;
+  const item = (title: string, dependsOn: number[] = []) => ({ title, body: `${title}.`, dependsOn, size: 'small' as const });
+  const drafted = (version: number, items = [item('Skeleton'), item('Sign-in', [1])]) => ev({ type: 'breakdown_drafted', version, summary: 'The app today.', items });
+  const submitted = (n: number) => ev({ type: 'breakdown_item_submitted', n, item: { id: `issue-${50 + n}`, url: `https://tracker.example/issues/${50 + n}` }, by: 'sam' });
+
+  it('drafts, is sent back for a new version, is approved, and records each submitted request once', () => {
+    const wi = replay([asBreakdown(), ev({ type: 'specifying_started' }), drafted(1), gate('spec_approval', 'wi_1', 'rejected'), drafted(2), gate('spec_approval', 'wi_1'), submitted(2)])!;
+    expect(wi).toMatchObject({ kind: 'breakdown', state: 'broken_down', breakdown: { version: 2, approved: true } });
+    expect(wi.breakdown!.items.map((i) => [i.n, i.dependsOn, i.submitted?.item.id])).toEqual([[1, [], undefined], [2, [1], 'issue-52']]);
+    expect(() => applyEvent(wi, submitted(2))).toThrow('item 2 was submitted already');
+    expect(() => applyEvent(wi, submitted(3))).toThrow('the breakdown has no item 3');
+  });
+
+  it('refuses a breakdown for a request to build, an item after one that comes later, and a submission before approval', () => {
+    expect(() => replay([received(), ev({ type: 'specifying_started' }), drafted(1)])).toThrow('only a breakdown request is broken down');
+    expect(() => replay([asBreakdown(), ev({ type: 'specifying_started' }), drafted(1, [item('Sign-in', [2]), item('Skeleton')])])).toThrow('item 1 can only come after items before it, not 2');
+    expect(() => replay([asBreakdown(), ev({ type: 'specifying_started' }), drafted(1), submitted(1)])).toThrow(IllegalTransitionError);
+    expect(() => replay([asBreakdown(), ev({ type: 'specifying_started' }), drafted(1), gate('spec_approval', 'spec_1')])).toThrow('gate is for spec_1, not work item wi_1');
+  });
+});

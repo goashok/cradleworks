@@ -35,7 +35,8 @@ export type RunLogEntry =
   | { type: 'spec_written'; path: string }
   | { type: 'spec_answer'; kind: 'questions' | 'spec' | 'unreadable' }
   | { type: 'plan_checked'; attempt: number; problems: string[] }
-  | { type: 'check_decided'; what: 'spec' | 'plan'; verdict: 'approved' | 'rejected'; reasons: string[] }
+  | { type: 'breakdown_checked'; attempt: number; problems: string[] }
+  | { type: 'check_decided'; what: 'spec' | 'plan' | 'breakdown'; verdict: 'approved' | 'rejected'; reasons: string[] }
   | { type: 'acceptance_tests'; files: string[]; note?: string }
   /** Screenshots the tests saved, and where they were kept. */
   | { type: 'services_started'; services: Array<{ repo: string; ref: string; commit: string; readyMs?: number }> }

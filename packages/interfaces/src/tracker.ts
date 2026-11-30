@@ -16,6 +16,11 @@ export interface TrackerItem {
   body: string;
   author: Identity;
   labels: string[];
+  /**
+   * The person an automated author (an app acting for a console, say) opened this for, when the
+   * tracker can tell the author is automated. Unset for items people opened themselves.
+   */
+  onBehalfOf?: string;
   state: 'open' | 'closed';
   createdAt: Timestamp;
   comments: TrackerComment[];
@@ -39,6 +44,14 @@ export interface TrackerLink {
   title?: string;
 }
 
+export interface NewItem {
+  title: string;
+  /** Markdown. */
+  body: string;
+  labels: string[];
+  onBehalfOf?: string;
+}
+
 export interface Tracker {
   readonly id: string;
 
@@ -49,6 +62,12 @@ export interface Tracker {
   getItem(item: ItemRef): Promise<TrackerItem>;
   comment(item: ItemRef, body: string): Promise<CommentRef>;
   setStatus(item: ItemRef, status: FactoryStatus): Promise<void>;
+  /**
+   * Opens a new item in `project` with these labels. With `onBehalfOf`, it records that person as
+   * the one asking, read back as `TrackerItem.onBehalfOf`. Optional: trackers that can't open
+   * items leave it out.
+   */
+  create?(project: string, input: NewItem): Promise<ItemRef>;
   /** Closes the item as completed. */
   close(item: ItemRef): Promise<void>;
   link(item: ItemRef, target: TrackerLink): Promise<void>;

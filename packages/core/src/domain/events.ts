@@ -49,7 +49,13 @@ export type WorkItemEvent =
       maxReworkLoops: number;
       /** Branch the work starts from and merges into; default the project's. */
       baseBranch?: string;
+      /** `breakdown`: the request is split into proposed requests, not built. */
+      kind?: 'breakdown';
     })
+  /** The breakdown agent's proposed requests, a new version each time it is sent back. */
+  | (Base & { type: 'breakdown_drafted'; version: number; summary: string; items: Array<{ title: string; body: string; dependsOn: number[]; size: TaskSize }> })
+  /** One proposed request of an approved breakdown, opened as an item of its own. */
+  | (Base & { type: 'breakdown_item_submitted'; n: number; item: ExternalRef; by: string })
   | (Base & { type: 'specifying_started' })
   | (Base & { type: 'spec_drafted'; specId: string; version: number })
   /** The spec agent needs answers first; the work item then blocks until someone replies. */
@@ -123,6 +129,8 @@ export const WORK_ITEM_EVENT_TYPES: ReadonlySet<WorkItemEventType> = new Set<Wor
   'specifying_started',
   'spec_drafted',
   'spec_questions_asked',
+  'breakdown_drafted',
+  'breakdown_item_submitted',
   'gate_decided',
   'tasks_planned',
   'task_started',

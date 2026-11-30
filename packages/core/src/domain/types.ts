@@ -7,6 +7,8 @@ export type WorkItemState =
   | 'received'
   | 'specifying'
   | 'awaiting_spec_approval'
+  /** A breakdown was approved: its proposed requests wait to be submitted, one at a time. */
+  | 'broken_down'
   | 'planning'
   | 'in_progress'
   | 'awaiting_change_approval'
@@ -224,8 +226,36 @@ export interface Run {
   outcome?: RunOutcome;
 }
 
+/** One request a breakdown proposes, opened as an item of its own when someone submits it. */
+export interface BreakdownItem {
+  /** Its number in the breakdown, from 1, as `/submit <n>` names it. */
+  n: number;
+  title: string;
+  /** The request as it will be opened: Markdown, naming the code it changes or replaces. */
+  body: string;
+  /** Numbers of the items that must have merged before this one starts. */
+  dependsOn: number[];
+  size: TaskSize;
+  submitted?: { item: ExternalRef; by: string; at: Timestamp };
+}
+
+/** A request split into smaller ones: what the factory proposes instead of building. */
+export interface Breakdown {
+  version: number;
+  /** What the breakdown agent found, and how the items fit together. */
+  summary: string;
+  items: BreakdownItem[];
+  approved: boolean;
+}
+
 export interface WorkItem {
   id: string;
+  /**
+   * `breakdown`: the request is split into proposed requests, and nothing is built; each is
+   * submitted as an item of its own. Unset: the request is built.
+   */
+  kind?: 'breakdown';
+  breakdown?: Breakdown;
   source: ExternalRef;
   requester: string;
   projectId: string;

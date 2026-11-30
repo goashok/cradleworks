@@ -300,13 +300,15 @@ export interface CheckVerdict {
   reasons: string[];
 }
 
-export function checkerPrompt(what: 'spec' | 'plan'): string {
+export function checkerPrompt(what: 'spec' | 'plan' | 'breakdown'): string {
   const looks =
-    what === 'spec'
+    what === 'breakdown'
+      ? ['- together the requests cover everything the request asks for, and nothing it does not', '- each request delivers one thing a person can check, and is the size of one feature, not a project of its own', '- the order is right: nothing comes before what it builds on', '- each request names the existing code it changes or replaces, enough for a spec to be written from it']
+      : what === 'spec'
       ? ['- every acceptance criterion is observable and testable', '- the spec answers what the requester asked, no less and no more', '- the assumptions are reasonable, or would a requester likely disagree?', '- nothing contradicts the existing code or the project rules']
       : ['- following the tasks in order makes every acceptance criterion true, except those a follow-up leaves for a person, and each of those really needs a person', '- each task is small enough for one focused pull request and leaves the project working', '- dependencies are right: nothing builds on work that is not merged first', '- no task does work the spec does not ask for', '- no task needs a step only a person or an outside system can do (publishing a release, deploying, creating secrets or accounts): such steps belong in the follow-ups for a person, not in a task'];
   return [
-    `You check a ${what} in a software factory before ${what === 'spec' ? 'any code is planned' : 'any code is written'}. You work in a read-only checkout of the project; read what you need, change nothing.`,
+    `You check a ${what} in a software factory before ${what === 'spec' ? 'any code is planned' : what === 'breakdown' ? 'its requests are submitted' : 'any code is written'}. You work in a read-only checkout of the project; read what you need, change nothing.`,
     '',
     'Check that:',
     ...looks,

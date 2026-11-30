@@ -8,6 +8,7 @@ import {
   type CommentRef,
   type FactoryStatus,
   type ItemRef,
+  type NewItem,
   type Tracker,
   type TrackerComment,
   type TrackerEvent,
@@ -38,10 +39,15 @@ interface RawIssue {
   body: string | null;
   state: 'open' | 'closed';
   created_at: string;
-  user: { login: string } | null;
+  user: { login: string; type?: string } | null;
   labels: Array<{ name: string } | string>;
   pull_request?: unknown;
+  /** Set when an app opened the issue, as a console does for its signed-in people. */
+  performed_via_github_app?: unknown;
 }
+
+/** Who an app opened an issue for, kept in its body; read back only from issues an app opened. */
+const ON_BEHALF = /<!--\s*cradleworks:\s*requester=([^\s>]{1,100})\s*-->/;
 
 interface RawComment {
   id: number;
@@ -137,6 +143,7 @@ export class GitHubIssuesTracker implements Tracker {
       body: issue.body ?? '',
       author: { name: issue.user?.login ?? 'ghost', handle: issue.user?.login ?? 'ghost' },
       labels: issue.labels.map((l) => (typeof l === 'string' ? l : l.name)),
+      ...onBehalfOf(issue),
       state: issue.state,
       createdAt: issue.created_at,
       comments,
@@ -161,6 +168,13 @@ export class GitHubIssuesTracker implements Tracker {
       }
     }
     if (!current.some((l) => l.name === wanted)) await this.#request('setStatus', 'POST', `/repos/${owner}/${name}/issues/${number}/labels`, { labels: [wanted] });
+  }
+
+  async create(project: string, input: NewItem): Promise<ItemRef> {
+    const { owner, name } = parseRepo(project, 'create');
+    const body = input.onBehalfOf ? `${input.body.trimEnd()}\n\n<!-- cradleworks: requester=${encodeURIComponent(input.onBehalfOf)} -->` : input.body;
+    const issue = await this.#request<RawIssue>('create', 'POST', `/repos/${owner}/${name}/issues`, { title: input.title, body, labels: input.labels });
+    return itemRef(owner, name, issue.number, issue.html_url);
   }
 
   async close(item: ItemRef): Promise<void> {
@@ -220,6 +234,18 @@ export class GitHubIssuesTracker implements Tracker {
     return this.#tokenProvider().catch((cause: unknown) => {
       throw new AdapterError('unauthorized', cause instanceof Error ? cause.message : String(cause), { adapter: ADAPTER, operation: 'auth', cause });
     });
+  }
+}
+
+/** The person named in an issue an app opened; anyone else's issue names only its author. */
+function onBehalfOf(issue: RawIssue): { onBehalfOf?: string } {
+  if (!issue.performed_via_github_app && issue.user?.type !== 'Bot') return {};
+  const m = ON_BEHALF.exec(issue.body ?? '');
+  if (!m) return {};
+  try {
+    return { onBehalfOf: decodeURIComponent(m[1]!) };
+  } catch {
+    return {};
   }
 }
 

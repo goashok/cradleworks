@@ -98,6 +98,12 @@ Not scheduled; each becomes a milestone when it is planned.
   branch. Still missing: the implementer can't start the related services while it works, so it
   first sees a mismatch with them in Verify.
 
+- **Requests too big for one.** Done in part: an issue labelled `factory-breakdown` is split into
+  smaller requests, in order, which a person approves and submits one at a time (`/submit <n>`,
+  `factory breakdown submit`), each becoming an issue of its own; a plan with too many tasks
+  points there. Still missing: submitting the next request by itself when the one before it
+  merges, and opening issues on trackers other than GitHub.
+
 ## Open questions
 
 - Is the tester worth its cost? The M3 eval compares Verify with and without it.

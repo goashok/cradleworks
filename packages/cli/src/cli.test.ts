@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createBareRepo, FakeTracker, git, ScriptedAgentRuntime, type ScriptStep } from '@cradleworks/contracts/fakes';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defaultRegistry, parseTaskFile, run, type Registry } from './index.ts';
+import { requestCommandFor } from './console-actions.ts';
 
 const FACTORY_YAML = `project: demo
 adapters: { scm: local-git, ci: none, tracker: none, sandbox: process, runtime: scripted }
@@ -304,6 +305,9 @@ describe('factory watch', () => {
           new ScriptedAgentRuntime((req) => {
             switch (req.profile.role) {
               case 'specifier':
+                if (req.input.startsWith('# Request to break down')) {
+                  return [json({ summary: 'No changelog or notes today.', requests: [{ title: 'Write the changelog', body: 'Create CHANGELOG.md.', size: 'small', depends_on: [] }, { title: 'Write the notes', body: 'Create NOTES.md.', size: 'small', depends_on: [1] }] })];
+                }
                 return [json({ title: 'Add a changelog', problem: 'No changelog.', acceptance_criteria: ['CHANGELOG.md exists'], out_of_scope: [], assumptions: [] })];
               case 'planner':
                 return [json({ tasks })];
@@ -374,6 +378,50 @@ describe('factory watch', () => {
     expect(approved).toMatchObject({ code: 0 });
     expect((await factory(['status', wiId], checkout, reg)).stdout).toMatch(/merged/);
     expect((await git(['--git-dir', bare, 'show', 'main:NOTES.md'])).stdout).toBe('# Notes\n');
+  });
+
+  it('opens a request to break down, for the person a console acts for, and submits its requests', async () => {
+    writeFileSync(join(checkout, '.factory/factory.yaml'), WATCH_YAML);
+    const tracker = new FakeTracker();
+    tracker.allowApprover('sam');
+    const reg = watchRegistry(tracker);
+    const asked = await factory(['request', 'Document the project', '--body', 'Changelog and notes.', '--breakdown', '--json'], checkout, reg, { CRADLEWORKS_ACTOR: 'Jordan Lee' });
+    expect(asked.code).toBe(0);
+    const opened = JSON.parse(asked.stdout) as { id: string; url: string };
+    const issue = { id: opened.id, url: opened.url };
+    expect(await tracker.getItem(issue)).toMatchObject({ title: 'Document the project', body: 'Changelog and notes.', labels: ['factory', 'factory-breakdown'], onBehalfOf: 'Jordan Lee' });
+
+    const first = await factory(['watch', '--once'], checkout, reg);
+    expect(first.stdout).toContain('breakdown v1: 2 requests proposed');
+    const wiId = /picked up as (wi_\S+)/.exec(first.stdout)![1]!;
+    expect((await factory(['status', wiId], checkout, reg)).stdout).toMatch(/requester {2}Jordan Lee[\s\S]*Breakdown\n {2}version 1, not approved yet[\s\S]* 2\. Write the notes {2}\(small, after 1\)/);
+    await expect(factory(['breakdown', 'submit', wiId, '1'], checkout, reg)).resolves.toMatchObject({ code: 2, stderr: expect.stringContaining('requests can be submitted once it is approved') });
+
+    expect(await factory(['approve', wiId], checkout, reg, { CRADLEWORKS_ACTOR: 'Jordan Lee' })).toMatchObject({ code: 0 });
+    const submitted = await factory(['breakdown', 'submit', wiId, '1', '--json'], checkout, reg, { CRADLEWORKS_ACTOR: 'Jordan Lee' });
+    expect(submitted.code).toBe(0);
+    const one = JSON.parse(submitted.stdout) as { id: string; url: string };
+    expect(await tracker.getItem(one)).toMatchObject({ title: 'Write the changelog', labels: ['factory'] });
+    expect((await factory(['status', wiId], checkout, reg)).stdout).toContain(`1. Write the changelog  (small)  submitted: ${one.url}`);
+    await expect(factory(['breakdown', 'submit', wiId, '2'], checkout, reg)).resolves.toMatchObject({ code: 2, stderr: expect.stringContaining('which has not merged yet') });
+    // As a console sends it: text starting with a dash stays text.
+    const odd = await factory(requestCommandFor({ title: '--label secret', body: '- one\n- two', kind: 'build' })!, checkout, reg);
+    expect(await tracker.getItem(JSON.parse(odd.stdout) as { id: string; url: string })).toMatchObject({ title: '--label secret', body: '- one\n- two', labels: ['factory'] });
+  });
+
+  it('asks for a breakdown instead of a request that is too big, and cancels the request', async () => {
+    writeFileSync(join(checkout, '.factory/factory.yaml'), WATCH_YAML);
+    const tracker = new FakeTracker();
+    const reg = watchRegistry(tracker);
+    const big = tracker.addItem({ project: bare, title: 'Add a changelog', body: 'We need a changelog.', author: 'alex', labels: ['factory'] });
+    const wiId = /picked up as (wi_\S+)/.exec((await factory(['watch', '--once'], checkout, reg)).stdout)![1]!;
+    const asked = await factory(['request', '--breakdown', '--instead-of', wiId], checkout, reg);
+    expect(asked).toMatchObject({ code: 0, stdout: expect.stringContaining(`to break down into smaller requests. The factory takes it up at its next pass. Cancelled ${wiId}.`) });
+    const opened = /Opened (\S+),/.exec(asked.stdout)![1]!;
+    expect((await factory(['status', wiId], checkout, reg)).stdout).toContain(`${wiId}  cancelled`);
+    expect(tracker.factoryComments(big).at(-1)).toBe(`Cancelled: broken down instead, in ${opened}.`);
+    const copy = (await tracker.listOpen({ project: bare, labels: ['factory-breakdown'] }))[0]!;
+    expect((await tracker.getItem(copy)).body).toContain(`We need a changelog.\n\n---\nBroken down instead of ${big.url}, which was too big for one request.`);
   });
 
   it('cancels the work when the issue is closed', async () => {

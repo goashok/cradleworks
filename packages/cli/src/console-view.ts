@@ -69,6 +69,20 @@ export function waitsForPerson(t: Task): boolean {
 /** One sentence on where the work stands, and whether a person is needed. */
 export function headline(wi: WorkItem): { text: string; tone: Tone; needsYou: boolean } {
   const waitingTask = ['merged', 'failed', 'cancelled'].includes(wi.state) ? undefined : wi.tasks.find(waitsForPerson);
+  if (wi.kind === 'breakdown') {
+    const items = wi.breakdown?.items ?? [];
+    const sent = items.filter((i) => i.submitted).length;
+    switch (wi.state) {
+      case 'specifying':
+        return { text: 'The breakdown agent is reading the project and splitting the request into smaller ones.', tone: 'busy', needsYou: false };
+      case 'awaiting_spec_approval':
+        return { text: `The breakdown proposes ${items.length} request${items.length === 1 ? '' : 's'}, and waits for someone to approve it or send it back.`, tone: 'wait', needsYou: true };
+      case 'broken_down':
+        return sent === items.length
+          ? { text: `Done. All ${items.length} requests are submitted, each as an issue of its own.`, tone: 'ok', needsYou: false }
+          : { text: `Approved. ${sent} of ${items.length} requests submitted; submit the next when you are ready.`, tone: 'wait', needsYou: false };
+    }
+  }
   switch (wi.state) {
     case 'received':
       return { text: 'Received. The factory starts on it at its next pass.', tone: 'idle', needsYou: false };
@@ -103,6 +117,13 @@ export function headline(wi: WorkItem): { text: string; tone: Tone; needsYou: bo
 
 /** Where the work item is on its way: request, spec, plan, build, done. */
 export function steps(wi: WorkItem): string {
+  if (wi.kind === 'breakdown') {
+    const at = wi.state === 'broken_down' ? 2 : wi.state === 'received' ? 0 : 1;
+    const stoppedHere = ['blocked', 'failed', 'cancelled'].includes(wi.state) || headline(wi).needsYou;
+    return `<ol class="steps">${['Request', 'Breakdown', 'Submit requests']
+      .map((n, i) => `<li class="${i < at ? 'done' : i === at ? (stoppedHere ? 'stop' : 'now') : ''}">${esc(n)}</li>`)
+      .join('')}</ol>`;
+  }
   const names = ['Request', 'Spec', 'Plan', 'Build & check', 'Merged'];
   const at: Record<string, number> = { received: 0, specifying: 1, awaiting_spec_approval: 1, planning: 2, in_progress: 3, awaiting_change_approval: 3, merged: 4 };
   // Stopped, or waiting on a person: the current step shows amber rather than as work under way.
@@ -194,6 +215,14 @@ export function story(wi: WorkItem, wiEvents: StoredEvent[]): StoryLine[] {
       case 'spec_drafted':
         add(`Spec version ${String(p.version)} written.`);
         break;
+      case 'breakdown_drafted': {
+        const n = (p.items as unknown[] | undefined)?.length ?? 0;
+        add(`Breakdown version ${String(p.version)} written: ${n} request${n === 1 ? '' : 's'} proposed.`);
+        break;
+      }
+      case 'breakdown_item_submitted':
+        add(`Request ${String(p.n)} submitted by ${String(p.by)}.`, 'idle');
+        break;
       case 'tasks_planned': {
         const n = (p.tasks as unknown[] | undefined)?.length ?? 0;
         add(`Planned as ${n} task${n === 1 ? '' : 's'}.`);
@@ -253,6 +282,23 @@ export function story(wi: WorkItem, wiEvents: StoredEvent[]): StoryLine[] {
 }
 
 // --- sections of the work item page ---------------------------------------------
+
+/**
+ * A breakdown's summary and its requests, each with where it stands. `submit(n, waitsOn)` gives
+ * the button for a request not yet submitted, with the requests it comes after that have not
+ * merged (`merged`: the numbers of those whose work merged).
+ */
+export function breakdownSection(wi: WorkItem, submit: (n: number, waitsOn: number[]) => string = () => '', merged: ReadonlySet<number> = new Set()): string {
+  const b = wi.breakdown;
+  if (!b) return '';
+  const approval = b.approved ? chip('Approved', 'ok') : chip('Not approved yet', 'wait');
+  const rows = b.items.map((item) => {
+    const after = item.dependsOn.length ? `<p class="muted small">After ${item.dependsOn.map((d) => `${d}`).join(', ')}</p>` : '';
+    const where = item.submitted ? `<p class="small">Submitted: <a href="${esc(item.submitted.item.url)}" rel="noreferrer">${esc(item.submitted.item.url)}</a></p>` : b.approved ? submit(item.n, item.dependsOn.filter((d) => !merged.has(d))) : '';
+    return `<section class="card"><div class="row"><h3>${item.n}. ${esc(item.title)}</h3>${merged.has(item.n) ? chip('Merged', 'ok') : item.submitted ? chip('Submitted', 'busy') : chip(item.size, 'idle')}</div>${after}<details${b.approved ? '' : ' open'}><summary>The request</summary><div class="text">${esc(item.body)}</div></details>${where}</section>`;
+  });
+  return `<section class="card"><div class="row"><h2>Breakdown${b.version > 1 ? `, version ${b.version}` : ''}</h2>${approval}</div><p class="lead">${prose(b.summary)}</p></section>${rows.join('')}`;
+}
 
 export function specSection(spec: SpecDocument | undefined, wi: WorkItem): string {
   if (!spec) return wi.spec ? '<p class="muted">The spec is kept in the project repository, not in this factory’s store.</p>' : '';

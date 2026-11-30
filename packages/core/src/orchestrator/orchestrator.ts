@@ -89,6 +89,7 @@ import { advisoryReason } from './drill.ts';
 import {
   baseDirective,
   checkerPrompt,
+  MAX_TASKS,
   checkPlan,
   commandsAfter,
   gateTag,
@@ -118,6 +119,23 @@ import {
   testReviewPrompt,
   type PlanDraftTask,
 } from './issue-flow.ts';
+import {
+  approvedComment,
+  answeredTag,
+  BREAKDOWN_LABEL,
+  breakdownComment,
+  breakdownInput,
+  breakdownMarkdown,
+  breakdownPrompt,
+  breakdownTag,
+  checkBreakdown,
+  parseBreakdown,
+  submitCommands,
+  submittedBody,
+  submittedLabels,
+  waitingOn,
+  type BreakdownDraft,
+} from './breakdown.ts';
 import { RunLog } from './run-log.ts';
 import { assertFactoryBranch, assertMergeTarget, describeSecrets, protectedPathsIn, scanDiffForSecrets, type SecretPattern } from './hard-rules.ts';
 import { checkBudget, extendUserBudget, isBudgetStop, userSpend, type BudgetPeriod, type UserSpend } from './budget.ts';
@@ -871,20 +889,22 @@ export class Orchestrator {
     const item = await tracker.getItem(ref);
     const workItemId = this.#id('wi');
     const base = baseDirective(item.body);
+    const breakdown = item.labels.includes(BREAKDOWN_LABEL);
     await this.#repo.append(undefined, [
       {
         type: 'work_item_received',
         at: this.#clock(),
         workItemId,
         source: item.ref,
-        requester: item.author.handle ?? item.author.name,
+        requester: item.onBehalfOf ?? item.author.handle ?? item.author.name,
         projectId: project.config.project,
         title: item.title,
         maxReworkLoops: project.config.budgets.maxReworkLoops,
         ...(base ? { baseBranch: base } : {}),
+        ...(breakdown ? { kind: 'breakdown' as const } : {}),
       },
     ]);
-    await this.#say(item.ref, `Picked up as \`${workItemId}\`${base ? `, working from \`${base}\`` : ''}. Next: a spec with acceptance criteria.`);
+    await this.#say(item.ref, `Picked up as \`${workItemId}\`${base ? `, working from \`${base}\`` : ''}. Next: ${breakdown ? 'a breakdown into smaller requests, each to submit as an issue of its own. Nothing is built from this one.' : 'a spec with acceptance criteria.'}`);
     return { workItemId, created: true };
   }
 
@@ -911,11 +931,22 @@ export class Orchestrator {
         }
         case 'received':
         case 'specifying':
-          await this.runSpecify(project, workItemId, onProgress);
+          if (wi.kind === 'breakdown') await this.runBreakdown(project, workItemId, onProgress);
+          else await this.runSpecify(project, workItemId, onProgress);
           continue;
         case 'awaiting_spec_approval':
+          if (wi.kind === 'breakdown') {
+            if (!(await this.#breakdownGate(project, wi, onProgress))) return { state: wi.state, waitingFor: 'breakdown approval: /approve or /reject on the issue' };
+            continue;
+          }
           if (!(await this.#specGate(project, wi, onProgress))) return { state: wi.state, waitingFor: 'spec approval: /approve or /reject on the issue' };
           continue;
+        case 'broken_down': {
+          await this.#submitFromIssue(project, wi, onProgress);
+          const after = await this.#mustLoad(workItemId);
+          const left = after.breakdown?.items.filter((i) => !i.submitted).length ?? 0;
+          return { state: after.state, waitingFor: left ? `${left} request${left > 1 ? 's' : ''} to submit: /submit <n> on the issue` : 'nothing: every request was submitted' };
+        }
         case 'planning':
           if (wi.proposedTasks.length === 0) {
             await this.runPlan(project, workItemId, onProgress);
@@ -1028,7 +1059,9 @@ export class Orchestrator {
     }
     if (!draft || problems.length > 0) {
       await this.#emit(workItemId, [{ type: 'run_ended', at: this.#clock(), runId, outcome: 'failed' }]);
-      await this.#block(wi, `the planner's plan breaks the rules: ${problems.join('; ')}`, onProgress);
+      // More tasks than a plan may hold: the request is a project, better split into requests.
+      const tooBig = problems.some((p) => p.includes(`at most ${MAX_TASKS}`));
+      await this.#block(wi, `the planner's plan breaks the rules: ${problems.join('; ')}${tooBig ? `. This looks too big for one request: open it again with the \`${BREAKDOWN_LABEL}\` label as well, and the factory proposes smaller requests to submit one at a time` : ''}`, onProgress);
       return;
     }
     const ids = new Map(draft.map((t) => [t.key, this.#id('task')]));
@@ -1052,12 +1085,159 @@ export class Orchestrator {
     onProgress({ kind: 'planned', tasks: after.proposedTasks.map((t) => ({ id: t.id, title: t.title, dependsOn: t.dependsOn })) });
   }
 
-  /** A person decides the spec gate or the plan check (with the CLI, or a console that runs it). */
+  /**
+   * Breakdown station: the breakdown agent reads the project and splits the request into smaller
+   * requests, in order. It writes no code; a person approves the list, then submits each one.
+   */
+  async runBreakdown(project: Project, workItemId: string, onProgress: (p: WorkProgress) => void = () => undefined): Promise<void> {
+    let wi = await this.#mustLoad(workItemId);
+    if (wi.kind !== 'breakdown') throw new Error(`work item ${workItemId} is not a breakdown`);
+    if (wi.state === 'received') wi = await this.#emit(workItemId, [{ type: 'specifying_started', at: this.#clock() }]);
+    if (wi.state !== 'specifying') throw new Error(`work item ${workItemId} is ${wi.state}, not being broken down`);
+    const item = await this.#tracker().getItem(wi.source);
+    const rejection = lastRejection(wi, 'spec_approval');
+    const repos = { main: project.config.project, related: Object.keys(project.related ?? {}) };
+    const runId = this.#id('run');
+    const log = new RunLog(this.#deps.store, runId, this.#clock);
+    const profile: AgentProfile = { role: 'specifier', ...resolveAgent(project.config, 'specifier') };
+    await this.#emit(workItemId, [{ type: 'run_started', at: this.#clock(), runId, subjectId: workItemId, station: 'specify', agentProfile: profile }]);
+    await log.write({ type: 'run_context', workItemId, taskId: workItemId, station: 'breakdown' });
+
+    let draft: BreakdownDraft | undefined;
+    let problems: string[] = [];
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const base = breakdownInput(item, { repos, ...(wi.breakdown ? { previous: wi.breakdown } : {}), ...(rejection ? { rejection } : {}) });
+      const done = await this.#inspect(project, wi, runId, log, {
+        role: 'specifier',
+        station: 'specify',
+        rolePrompt: (files) => breakdownPrompt(files),
+        input: problems.length ? `${base}\n\n## Your last answer broke these rules\n\n${problems.map((p) => `- ${p}`).join('\n')}\n\nAnswer again, keeping them.` : base,
+        ...(attempt > 1 ? { agentRunId: `${runId}-${attempt}` } : {}),
+      });
+      if (!done.ok) {
+        problems = [done.error];
+        break;
+      }
+      draft = parseBreakdown(done.summary);
+      problems = draft ? checkBreakdown(draft) : ['the answer had no JSON breakdown'];
+      await log.write({ type: 'breakdown_checked', attempt, problems });
+      if (problems.length === 0) break;
+    }
+    if (!draft || problems.length > 0) {
+      await this.#emit(workItemId, [{ type: 'run_ended', at: this.#clock(), runId, outcome: 'failed' }]);
+      await this.#block(wi, `the breakdown agent could not write a breakdown: ${problems.join('; ')}`, onProgress);
+      return;
+    }
+    const version = (wi.breakdown?.version ?? 0) + 1;
+    const after = await this.#emit(workItemId, [
+      { type: 'breakdown_drafted', at: this.#clock(), version, summary: draft.summary, items: draft.items },
+      { type: 'run_ended', at: this.#clock(), runId, outcome: 'succeeded' },
+    ]);
+    const mode = this.#gateMode(after, 'spec_approval', project.config.gates.specApproval);
+    await this.#say(wi.source, breakdownComment(after.breakdown!, mode), true);
+    onProgress({ kind: 'breakdown', version, requests: draft.items.length });
+  }
+
+  /** The decision on a breakdown follows `spec_approval`: a person, a checker agent, or nobody. */
+  async #breakdownGate(project: Project, wi: WorkItem, onProgress: (p: WorkProgress) => void): Promise<boolean> {
+    const breakdown = wi.breakdown ?? fail('no breakdown');
+    const mode = this.#gateMode(wi, 'spec_approval', project.config.gates.specApproval);
+    if (mode === 'skipped') {
+      await this.#decideBreakdown(wi, { mode, verdict: 'approved', decidedBy: 'factory', reason: 'spec_approval is "skip" in factory.yaml' }, onProgress);
+      return true;
+    }
+    if (mode === 'ai') {
+      const item = await this.#tracker().getItem(wi.source);
+      const check = await this.#check(project, wi, 'breakdown', `# Breakdown check\n\n## The request: ${item.title}\n\n${item.body.trim()}\n\n## The breakdown, version ${breakdown.version}\n\n${breakdownMarkdown(breakdown)}`, onProgress);
+      if (!check) return false;
+      await this.#decideBreakdown(wi, { mode, verdict: check.verdict, decidedBy: check.by, reason: check.reasons.join(' ') || 'the breakdown check passed' }, onProgress);
+      await this.#say(wi.source, checkComment('Breakdown', check));
+      return true;
+    }
+    const decision = await this.#commandFromIssue(wi, breakdownTag(breakdown.version));
+    if (!decision) return false;
+    await this.#decideBreakdown(wi, { mode: 'human', ...decision }, onProgress);
+    return true;
+  }
+
+  async #decideBreakdown(wi: WorkItem, d: { mode: GateMode; verdict: 'approved' | 'rejected'; decidedBy: string; reason: string }, onProgress?: (p: WorkProgress) => void): Promise<void> {
+    const after = await this.#emit(wi.id, [{ type: 'gate_decided', at: this.#clock(), decisionId: this.#id('gate'), gate: 'spec_approval', subjectId: wi.id, ...d }]);
+    onProgress?.({ kind: 'decided', gate: 'spec_approval', verdict: d.verdict, mode: d.mode, by: d.decidedBy, reason: d.reason });
+    if (d.verdict === 'approved' && fromTracker(after)) await this.#say(after.source, approvedComment(after.breakdown!, after.id), true);
+  }
+
+  /**
+   * Opens request `n` of an approved breakdown as an item of its own, labelled like the breakdown
+   * so the factory takes it up. It waits for the requests it comes after to merge, unless `anyway`.
+   */
+  async submitBreakdownItem(project: Project, workItemId: string, n: number, input: { by: string; onBehalfOf?: string; anyway?: boolean; answering?: string }): Promise<{ url: string; id: string }> {
+    const wi = await this.#mustLoad(workItemId);
+    if (wi.kind !== 'breakdown' || !wi.breakdown) throw new Error(`work item ${workItemId} is not a breakdown`);
+    if (wi.state !== 'broken_down') throw new Error(`the breakdown is ${wi.state.replace(/_/g, ' ')}; requests can be submitted once it is approved`);
+    const item = wi.breakdown.items.find((i) => i.n === n) ?? fail(`the breakdown has no request ${n}; it has 1 to ${wi.breakdown.items.length}`);
+    if (item.submitted) throw new Error(`request ${n} was submitted already, as ${item.submitted.item.url}`);
+    if (!input.anyway) {
+      const waits = waitingOn(wi.breakdown, n, await this.#mergedItems(wi));
+      if (waits.length) throw new Error(`request ${n} comes after ${waits.map((w) => `${w.n} ("${w.title}")`).join(' and ')}, which ${waits.length > 1 ? 'have' : 'has'} not merged yet; submit it anyway to start it now`);
+    }
+    const tracker = this.#tracker();
+    if (!tracker.create) throw new Error(`the ${tracker.id} tracker can't open issues, so requests can't be submitted from here`);
+    const source = await tracker.getItem(wi.source);
+    const created = await tracker.create(project.repo.id, {
+      title: item.title,
+      body: submittedBody(item, { title: wi.title, url: wi.source.url, count: wi.breakdown.items.length }),
+      labels: submittedLabels(source.labels),
+      ...(input.onBehalfOf ? { onBehalfOf: input.onBehalfOf } : {}),
+    });
+    await this.#emit(workItemId, [{ type: 'breakdown_item_submitted', at: this.#clock(), n, item: created, by: input.by }]);
+    const who = input.onBehalfOf && input.onBehalfOf !== input.by ? `${input.onBehalfOf} (through ${input.by})` : input.by;
+    await this.#say(wi.source, `${input.answering ? `${input.answering}\n` : ''}Submitted request ${n}, "${item.title}", for ${who}: ${created.url}`);
+    return { url: created.url, id: created.id };
+  }
+
+  /** Numbers of a breakdown's requests whose own work has merged. */
+  async #mergedItems(wi: WorkItem): Promise<Set<number>> {
+    const merged = new Set<number>();
+    for (const item of wi.breakdown?.items ?? []) {
+      if (!item.submitted) continue;
+      const work = await this.findWorkItemBySource(item.submitted.item.id);
+      if (work?.state === 'merged') merged.add(item.n);
+    }
+    return merged;
+  }
+
+  /** `/submit <n>` on the breakdown's issue, from someone allowed to decide; each answered once. */
+  async #submitFromIssue(project: Project, wi: WorkItem, onProgress: (p: WorkProgress) => void): Promise<void> {
+    if (!fromTracker(wi)) return;
+    const tracker = this.#tracker();
+    const issue = await tracker.getItem(wi.source);
+    for (const c of submitCommands(issue.comments)) {
+      const tag = answeredTag(c.comment.ref.id, c.n);
+      if (issue.comments.some((x) => x.byFactory && x.body.includes(tag))) continue;
+      if (!(await tracker.canApprove(wi.source, c.by))) {
+        await this.#say(wi.source, `${tag}\n@${c.by}: only people with write access can submit requests.`);
+        continue;
+      }
+      try {
+        const created = await this.submitBreakdownItem(project, wi.id, c.n, { by: c.by, anyway: c.anyway, answering: tag });
+        onProgress({ kind: 'submitted', n: c.n, url: created.url });
+      } catch (error) {
+        await this.#say(wi.source, `${tag}\n@${c.by}: request ${c.n} was not submitted: ${error instanceof Error ? error.message : String(error)}.`);
+      }
+    }
+  }
+
+  /** A person decides the spec gate, the plan check or a breakdown (with the CLI, or a console that runs it). */
   async decideWorkItemGate(workItemId: string, input: { by: string; verdict: 'approved' | 'rejected'; reason?: string }): Promise<GateName> {
     const wi = await this.#mustLoad(workItemId);
     const reason = input.reason?.trim() || (input.verdict === 'approved' ? 'approved by a person' : '');
     if (input.verdict === 'rejected' && !reason) throw new Error('a rejection needs a reason');
-    const said = `**${wi.state === 'awaiting_spec_approval' ? 'Spec' : 'Plan'} ${input.verdict}** by ${input.by}${input.verdict === 'rejected' ? `: ${reason}` : '.'}`;
+    const said = `**${wi.state === 'awaiting_spec_approval' ? (wi.kind === 'breakdown' ? 'Breakdown' : 'Spec') : 'Plan'} ${input.verdict}** by ${input.by}${input.verdict === 'rejected' ? `: ${reason}` : '.'}`;
+    if (wi.state === 'awaiting_spec_approval' && wi.kind === 'breakdown') {
+      if (fromTracker(wi)) await this.#say(wi.source, said);
+      await this.#decideBreakdown(wi, { mode: 'human', verdict: input.verdict, decidedBy: input.by, reason });
+      return 'spec_approval';
+    }
     if (wi.state === 'awaiting_spec_approval') {
       await this.#decideSpec(wi, { mode: 'human', verdict: input.verdict, decidedBy: input.by, reason });
       if (fromTracker(wi)) await this.#say(wi.source, said);
@@ -1655,11 +1835,11 @@ export class Orchestrator {
   }
 
   /** The ai gate for a spec or plan: a checker agent, in its own run. */
-  async #check(project: Project, wi: WorkItem, what: 'spec' | 'plan', input: string, onProgress: (p: WorkProgress) => void): Promise<{ verdict: 'approved' | 'rejected'; reasons: string[]; by: string } | undefined> {
+  async #check(project: Project, wi: WorkItem, what: 'spec' | 'plan' | 'breakdown', input: string, onProgress: (p: WorkProgress) => void): Promise<{ verdict: 'approved' | 'rejected'; reasons: string[]; by: string } | undefined> {
     const runId = this.#id('run');
     const log = new RunLog(this.#deps.store, runId, this.#clock);
     const profile: AgentProfile = { role: 'reviewer', ...resolveAgent(project.config, 'reviewer') };
-    const station: Station = what === 'spec' ? 'approve_spec' : 'plan';
+    const station: Station = what === 'plan' ? 'plan' : 'approve_spec';
     await this.#emit(wi.id, [{ type: 'run_started', at: this.#clock(), runId, subjectId: wi.id, station, agentProfile: profile }]);
     await log.write({ type: 'run_context', workItemId: wi.id, taskId: wi.id, station: `${what}_check` });
     const done = await this.#inspect(project, wi, runId, log, { role: 'reviewer', station, rolePrompt: () => checkerPrompt(what), input });
@@ -2704,6 +2884,8 @@ function prBody(taskBody: string, summary: string | undefined, workItemId: strin
 export type WorkProgress =
   | { kind: 'questions'; questions: string[] }
   | { kind: 'spec'; version: number; title: string; criteria: number }
+  | { kind: 'breakdown'; version: number; requests: number }
+  | { kind: 'submitted'; n: number; url: string }
   | { kind: 'decided'; gate: GateName; verdict: 'approved' | 'rejected'; mode: GateMode; by: string; reason: string }
   | { kind: 'planned'; tasks: Array<{ id: string; title: string; dependsOn: string[] }> }
   | { kind: 'blocked'; reason: string }
@@ -2860,7 +3042,7 @@ function waitingSummary(wi: WorkItem): string {
   return parts.length ? `tasks: ${parts.join(', ')}` : 'nothing';
 }
 
-function checkComment(what: 'Spec' | 'Plan', check: { verdict: 'approved' | 'rejected'; reasons: string[]; by: string }): string {
+function checkComment(what: 'Spec' | 'Plan' | 'Breakdown', check: { verdict: 'approved' | 'rejected'; reasons: string[]; by: string }): string {
   const head = check.verdict === 'approved' ? `**${what} check passed** (${check.by}).` : `**${what} check sent it back** (${check.by}); writing a new version.`;
   return [head, ...check.reasons.map((r) => `- ${r}`)].join('\n');
 }

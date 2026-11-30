@@ -78,6 +78,18 @@ export function describeTrackerContract(name: string, setup: () => Promise<Track
       expect(await f.adapter.canApprove(f.item, f.stranger)).toBe(false);
     });
 
+    it('opens an item with labels, recording who it was opened for', async () => {
+      if (!f.adapter.create) return;
+      const ref = await f.adapter.create(f.project, { title: `Contract item ${Date.now()}`, body: 'Opened by the contract suite.', labels: [f.label], onBehalfOf: 'Jordan Lee' });
+      const item = await f.adapter.getItem(ref);
+      expect(item.labels).toContain(f.label);
+      expect(item.body).toContain('Opened by the contract suite.');
+      // Read back only when the tracker can tell an app opened it; a person's own token opens it as them.
+      expect([undefined, 'Jordan Lee']).toContain(item.onBehalfOf);
+      expect((await f.adapter.listOpen({ project: f.project, labels: [f.label] })).map((i) => i.id)).toContain(ref.id);
+      await f.adapter.close(ref);
+    });
+
     it('reports a missing item as not_found', async () => {
       await expectAdapterError(f.adapter.getItem(f.missing), 'not_found');
     });

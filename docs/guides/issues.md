@@ -70,7 +70,7 @@ the label are left alone.
 **Picked up.** The factory comments `Picked up as wi_…` and labels the issue `factory:received`.
 While it works, one `factory:<state>` label always shows where the issue stands:
 `factory:awaiting_spec_approval`, `factory:planning`, `factory:in_progress`, `factory:merged`,
-`factory:blocked`, and so on.
+`factory:blocked`, and so on. An approved breakdown shows `factory:broken_down`.
 
 **Questions (sometimes).** If the issue leaves something important open, the spec agent asks up
 to five questions in one comment, addressed to whoever opened the issue. Answer in a normal
@@ -191,6 +191,65 @@ someone has done them and closes it. Teams that close issues only after a releas
 their own can turn this off with `issues.close_when_done: false`. A closed issue is reopened like
 any other; the factory doesn't pick finished work up again.
 
+## A request too big for one: break it down
+
+Some requests are projects, not changes: "move the app to a new stack", "add accounts and roles
+across the app", "replace the payment provider". One spec can't describe them well, a plan holds
+at most 8 tasks, and none of it would reach the base branch until all of it was done. Ask the
+factory to break such a request down instead of building it: label the issue **`factory`** and
+**`factory-breakdown`**.
+
+```text
+ issue labelled "factory" and "factory-breakdown"
+   │
+   ▼
+ Breakdown ─ breakdown agent (read-only): reads the project, proposes smaller requests, in order
+   │
+   ▼
+ decision ── you: /approve or /reject <why>   (follows spec_approval: or an ai checker, or skip)
+   │
+   ▼
+ you submit them, one at a time: /submit <n>
+   │
+   ▼
+ each becomes an issue labelled "factory" of its own: spec, plan, pull requests, merged
+```
+
+Nothing is built from the breakdown itself. The agent answers on the issue with a short account
+of what the project is today and a numbered list of requests. Each request has a title, a body
+written as you'd write the issue (naming the code it changes or replaces), a size, and the
+requests it comes after. Requests can only come after ones earlier in the list, so the list is
+also the order to do them in.
+
+Check the breakdown the way you'd check a spec: is every part of what you asked for in some
+request, is each one a single feature you could check when it merges, and is the order right?
+`/reject` with what to change gets a new version.
+
+Once it's approved, submit the requests when you're ready for each, on the breakdown's issue:
+
+| Command | Does |
+| --- | --- |
+| `/submit <n>` | Opens request `<n>` as a new issue, labelled like the breakdown (without `factory-breakdown`), linked back to it. The factory takes it up at its next pass. |
+| `/submit <n> anyway` | The same, before the requests it comes after have merged. |
+
+Only people with write access can submit. A request waits until the work of every request it
+comes after has **merged**, not just been submitted, so its spec is written against code that's
+there. The factory answers each `/submit` once, on the issue: with the new issue's link, or with
+why it didn't open it. `factory status <wi>` lists each request and the issue it became.
+
+**When to use which label:** use `factory` alone when you can describe one change you'd approve in
+one go: a feature or a fix whose spec would have a handful to a dozen acceptance criteria. Add
+`factory-breakdown` when you're describing a goal that needs several such changes and you'd like
+the factory to work out what they are. A breakdown of something small costs a little time: you
+get a list of one or two to submit. The other way round, a plain request whose plan needs more
+than 8 tasks stops, and says on the issue that it's better broken down;
+`factory request --breakdown --instead-of <wi>` (or **Break it down instead** in the console)
+opens a breakdown with the same title and description and cancels the original.
+
+You can also open requests from the CLI: `factory request "<title>" --body "<text>"` opens an
+issue labelled `factory`, and `--breakdown` adds `factory-breakdown`. This needs a tracker that can
+open issues (GitHub can; with others, open the issue there).
+
 ## Write an issue, review a spec
 
 The spec agent works from the issue and the code, so it does better when the issue says:
@@ -221,10 +280,13 @@ Before you `/approve` a spec, check three things:
 | issue | `/approve [note]` | write access | Approves the spec or plan that's waiting |
 | issue | `/reject <reason>` | write access | Sends it back; the reason goes to the agent. A reject without a reason is ignored. |
 | issue | `/retry` | write access | Continues a work item that's blocked |
+| issue | `/submit <n> [anyway]` | write access | Opens request `<n>` of an approved breakdown as an issue of its own |
 | issue | any reply | the requester (or anyone) | Answers the spec agent's questions |
 | CLI | `factory approve <wi>` | you | Same as `/approve` |
 | CLI | `factory reject <wi> --reason <text>` | you | Same as `/reject` |
 | CLI | `factory resume <wi>` | you | Same as `/retry` |
+| CLI | `factory breakdown submit <wi> <n> [--anyway]` | you | Same as `/submit` |
+| CLI | `factory request "<title>" [--breakdown]` | you | Opens a new issue for the factory |
 | CLI | `factory status <wi>` | you | Spec version, questions, proposed plan, tasks, runs and gates |
 
 A command must start its own line. When several are waiting, the last one counts.

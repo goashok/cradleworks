@@ -11,6 +11,9 @@ factory resume <id>
 factory verify <task-id> [--note <text>]
 factory sync [<id>]
 factory cancel <id> [--reason <text>]
+factory request <title> [--body <text> | --body-file <file>] [--breakdown] [--label <name>] [--json]
+factory request --breakdown --instead-of <id> [--json]
+factory breakdown submit <id> <n> [--anyway] [--json]
 factory budget [<user>]
 factory budget extend <id> [--usd <n>] [--no-run]
 factory budget extend --user <name> --usd <n> [--month]
@@ -114,7 +117,7 @@ The branch is always `factory/task-<8 chars>`.
 ## `factory approve <id>`
 
 Passes a `ready` task through the change gate as you. Given a work item waiting at the spec or
-plan gate, it approves the spec or plan instead, the same as `/approve` on the issue, and
+plan gate, or with a breakdown waiting, it approves that instead, the same as `/approve` on the issue, and
 `factory watch` carries on from there. Given the final check of a work item with several tasks
 (`The whole feature in <repo>`), it approves the whole feature, every repository's check at once,
 and merges each into its base branch in plan order; it's refused while any of them is still
@@ -160,6 +163,29 @@ work item of the project. It doesn't start any runs.
 ## `factory cancel <id>`
 
 Cancels the work item. `--reason` is stored. A work item with a branch of its own (a plan of several tasks) has its open pull requests closed and that branch deleted; otherwise its pull requests stay open.
+
+## `factory request <title>`
+
+Opens an issue in the project's tracker, labelled `factory` (or `--label`), for `watch` to take
+up. `--body` or `--body-file` is its description. `--breakdown` also labels it
+`factory-breakdown`, so the factory proposes smaller requests instead of building it
+([A request too big for one](../guides/issues.md#a-request-too-big-for-one-break-it-down)).
+
+`--breakdown --instead-of <id>` asks for a breakdown of an open request that turned out too big:
+it opens a breakdown with the request's title and description, cancels the request, and says so
+on its issue. It refuses a request with merged work.
+
+When a hosted console runs it for a signed-in person (`CRADLEWORKS_ACTOR`), the issue records
+that person as the one asking, and the work item's requester is them rather than the app that
+opened the issue. `--json` prints `{ "id", "url", "breakdown" }`. It needs a tracker that can open
+issues: GitHub can; with another, open the issue there.
+
+## `factory breakdown submit <id> <n>`
+
+Opens request `<n>` of an approved breakdown as an issue of its own, labelled like the breakdown's
+issue (without `factory-breakdown` and the status labels), with a link back to it, and says so on
+the breakdown's issue. The same as `/submit <n>` there. It refuses while the work of a request
+it comes after hasn't merged; `--anyway` opens it regardless. `--json` prints `{ "n", "id", "url" }`.
 
 ## `factory verify <task-id>`
 

@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import { EventSpecStore, WorkItemRepository, type WorkItem } from '@cradleworks/core';
 import type { SpecDocument, StateStore, StoredEvent } from '@cradleworks/interfaces';
 import { SqliteStateStore } from '@cradleworks/store-sqlite';
-import { chip, costByRun, esc, headline, money, runBody, runsTable, specSection, steps, story, storySection, taskCard } from './console-view.ts';
+import { BREAKDOWN_LABEL } from '@cradleworks/core';
+import { breakdownSection, chip, costByRun, esc, headline, money, runBody, runsTable, specSection, steps, story, storySection, taskCard } from './console-view.ts';
 import { commandFor } from './console-actions.ts';
 import { formatLog } from './log.ts';
 import { dashboardBody, FINISHED, runsListBody, workListBody, type RunFilter, type WorkFilter } from './console-dashboard.ts';
@@ -117,7 +118,10 @@ function taskActions(t: WorkItem['tasks'][number], token: string, named: boolean
 function workItemActions(wi: WorkItem, token: string): string {
   if (FINISHED.has(wi.state)) return '';
   const decide: string[] = [];
-  if (wi.state === 'awaiting_spec_approval') decide.push(form(token, 'approve', wi.id, 'Approve the spec', '', 'primary'), form(token, 'reject', wi.id, 'Send the spec back', REASON));
+  const what = wi.kind === 'breakdown' ? 'breakdown' : 'spec';
+  if (wi.state === 'awaiting_spec_approval') decide.push(form(token, 'approve', wi.id, `Approve the ${what}`, '', 'primary'), form(token, 'reject', wi.id, `Send the ${what} back`, REASON));
+  // A plan with more tasks than one request may hold: break the request down instead.
+  if (wi.state === 'blocked' && wi.kind !== 'breakdown' && wi.blockedReason?.includes(BREAKDOWN_LABEL)) decide.push(form(token, 'break_down_instead', wi.id, 'Break it down instead', '', 'primary'));
   const waiting = wi.tasks.filter((t) => taskActions(t, token, false).length);
   for (const t of waiting) decide.push(...taskActions(t, token, waiting.length > 1));
   const cancel = form(token, 'cancel', wi.id, 'Cancel this work', '<input type="text" name="reason" placeholder="Why cancel?" required aria-label="Reason for cancelling">', 'danger');
@@ -128,6 +132,8 @@ export interface WorkItemExtras {
   /** The work item's own events, for its story and the cost of each run. */
   events?: StoredEvent[];
   spec?: SpecDocument;
+  /** For a breakdown: the numbers of its requests whose own work has merged. */
+  mergedRequests?: ReadonlySet<number>;
 }
 
 export function workItemPage(wi: WorkItem, description: string, token: string, notice?: string, extras: WorkItemExtras = {}): string {
@@ -142,6 +148,7 @@ export function workItemPage(wi: WorkItem, description: string, token: string, n
 ${steps(wi)}
 <div class="headline ${h.tone}"><div>${h.needsYou ? `${chip('Needs you', 'wait')} ` : ''}${esc(h.text)}</div>${workItemActions(wi, token)}</div>
 ${specSection(extras.spec, wi)}
+${breakdownSection(wi, (n, waits) => (FINISHED.has(wi.state) ? '' : form(token, 'submit_request', wi.id, waits.length ? `Submit request ${n} anyway` : `Submit request ${n}`, `<input type="hidden" name="n" value="${n}">${waits.length ? '<input type="hidden" name="anyway" value="yes">' : ''}`, waits.length ? '' : 'primary')), extras.mergedRequests)}
 ${wi.tasks.length ? `<h2>Tasks</h2>${wi.tasks.map((t) => taskCard(t, wi, !FINISHED.has(wi.state) && taskActions(t, token, false).length ? '<p class="muted small">↑ Your choices for this task are at the top of the page.</p>' : '')).join('')}` : planned}
 ${storySection(story(wi, events))}
 ${runsTable(wi, costByRun(events))}
@@ -210,7 +217,11 @@ export function startConsole(options: ConsoleOptions, describeWorkItem: (wi: Wor
         if (!wi) return send(res, 404, page('Not found', '<p>No such work item.</p>', false));
         const events = await store.query({ streamIds: [wi.id] });
         const spec = wi.spec ? await specs.get(wi.spec.specId).catch(() => undefined) : undefined;
-        return send(res, 200, workItemPage(wi, describeWorkItem(wi), token, url.searchParams.get('notice') ?? undefined, { events, ...(spec ? { spec } : {}) }));
+        // A breakdown's requests merged once the work each was opened as merged.
+        const submitted = wi.breakdown?.items.filter((i) => i.submitted) ?? [];
+        const all = submitted.length ? await items() : [];
+        const mergedRequests = new Set(submitted.filter((i) => all.some((w) => w.source.id === i.submitted!.item.id && w.state === 'merged')).map((i) => i.n));
+        return send(res, 200, workItemPage(wi, describeWorkItem(wi), token, url.searchParams.get('notice') ?? undefined, { events, mergedRequests, ...(spec ? { spec } : {}) }));
       }
       const runMatch = /^\/run\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
       if (req.method === 'GET' && runMatch) {
