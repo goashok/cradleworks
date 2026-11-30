@@ -186,6 +186,6 @@ describe('a breakdown in the console', () => {
     // Request 2 waits on 1 until 1's work merges, not just until it is submitted.
     expect(waits).toEqual([[2, 1], [2]]);
     expect(breakdownSection(broken(false), () => '<button>x</button>')).not.toContain('<button>');
-    expect(story(broken(true), [ev('breakdown_drafted', { version: 1, items: [{}, {}] }), ev('breakdown_item_submitted', { n: 1, by: 'sam' })]).map((l) => l.text)).toEqual(['Breakdown version 1 written: 2 requests proposed.', 'Request 1 submitted by sam.']);
+    expect(story(broken(true), [ev('breakdown_drafted', { version: 1, items: [{}, {}] }), ev('gate_decided', { gate: 'spec_approval', verdict: 'approved', mode: 'human', decidedBy: 'sam' }), ev('breakdown_item_submitted', { n: 1, by: 'sam' })]).map((l) => l.text)).toEqual(['Breakdown version 1 written: 2 requests proposed.', 'Breakdown approved by sam.', 'Request 1 submitted by sam.']);
   });
 });

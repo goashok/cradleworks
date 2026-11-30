@@ -229,7 +229,7 @@ export function story(wi: WorkItem, wiEvents: StoredEvent[]): StoryLine[] {
         break;
       }
       case 'gate_decided': {
-        const gate = { spec_approval: 'Spec', plan_check: 'Plan', change_approval: `Change to ${of(p.subjectId)}` }[String(p.gate)] ?? String(p.gate);
+        const gate = { spec_approval: wi.kind === 'breakdown' ? 'Breakdown' : 'Spec', plan_check: 'Plan', change_approval: `Change to ${of(p.subjectId)}` }[String(p.gate)] ?? String(p.gate);
         const by = p.mode === 'ai' ? `${String(p.decidedBy)}, automatically` : String(p.decidedBy);
         const approved = p.verdict === 'approved';
         add(`${gate} ${approved ? 'approved' : 'sent back'} by ${by}${!approved && p.reason ? `: ${String(p.reason)}` : '.'}`, approved ? 'ok' : 'wait');
