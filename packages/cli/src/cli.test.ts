@@ -293,7 +293,8 @@ describe('factory watch', () => {
   const WATCH_YAML = FACTORY_YAML.replace('tracker: none', 'tracker: fake') + 'gates: { spec_approval: human, plan_check: ai, change_approval: ai, auto_merge: true }\n';
   const json = (v: unknown): ScriptStep => ({ kind: 'message', text: `\`\`\`json\n${JSON.stringify(v)}\n\`\`\`` });
 
-  function watchRegistry(tracker: FakeTracker): Registry {
+  const ONE_TASK = [{ key: 't1', title: 'Write the changelog', description: 'Create CHANGELOG.md.', size: 'small', depends_on: [], criteria: [1] }];
+  function watchRegistry(tracker: FakeTracker, tasks: unknown[] = ONE_TASK): Registry {
     const base = registry();
     return {
       ...base,
@@ -305,13 +306,13 @@ describe('factory watch', () => {
               case 'specifier':
                 return [json({ title: 'Add a changelog', problem: 'No changelog.', acceptance_criteria: ['CHANGELOG.md exists'], out_of_scope: [], assumptions: [] })];
               case 'planner':
-                return [json({ tasks: [{ key: 't1', title: 'Write the changelog', description: 'Create CHANGELOG.md.', size: 'small', depends_on: [], criteria: [1] }] })];
+                return [json({ tasks })];
               case 'tester':
                 return [{ kind: 'message', text: 'Done.' }, { kind: 'write', path: 'changelog.acceptance.sh', content: 'test -f CHANGELOG.md\n' }];
               case 'reviewer':
                 return [req.input.startsWith('# Spec check') || req.input.startsWith('# Plan check') ? json({ verdict: 'approved', reasons: [] }) : json({ verdict: 'pass', risk: 'low', reasons: [] })];
               default:
-                return [{ kind: 'message', text: 'Added it.' }, { kind: 'write', path: 'CHANGELOG.md', content: '# Changelog\n' }];
+                return [{ kind: 'message', text: 'Added it.' }, { kind: 'write', path: req.input.includes('Write the notes') ? 'NOTES.md' : 'CHANGELOG.md', content: req.input.includes('Write the notes') ? '# Notes\n' : '# Changelog\n' }];
             }
           }),
       },
@@ -352,6 +353,27 @@ describe('factory watch', () => {
     // A third pass has nothing to do.
     const third = await factory(['watch', '--once'], checkout, reg);
     expect(third.stdout.trim().split('\n')).toHaveLength(1);
+  });
+
+  it('approves the check of a whole feature by its task id, as its comment says, and merges it', async () => {
+    writeFileSync(join(checkout, '.factory/factory.yaml'), WATCH_YAML.replace('change_approval: ai', 'change_approval: human'));
+    const tracker = new FakeTracker();
+    const reg = watchRegistry(tracker, [
+      { key: 't1', title: 'Write the changelog', description: 'Create CHANGELOG.md.', size: 'small', depends_on: [], criteria: [1] },
+      { key: 't2', title: 'Write the notes', description: 'Create NOTES.md.', size: 'small', depends_on: ['t1'], criteria: [1] },
+    ]);
+    const issue = tracker.addItem({ project: bare, title: 'Add a changelog', body: 'We need a changelog.', author: 'alex', labels: ['factory'] });
+    const wiId = /picked up as (wi_\S+)/.exec((await factory(['watch', '--once'], checkout, reg)).stdout)![1]!;
+    await factory(['approve', wiId], checkout, reg);
+    await factory(['watch', '--once'], checkout, reg);
+
+    const waiting = tracker.factoryComments(issue).at(-1)!;
+    expect(waiting).toContain('**The whole feature passed its final check**');
+    const featureTask = /factory approve (task_\S+?)`/.exec(waiting)![1]!;
+    const approved = await factory(['approve', featureTask, '--merge'], checkout, reg, { CRADLEWORKS_ACTOR: 'Jordan Lee' });
+    expect(approved).toMatchObject({ code: 0 });
+    expect((await factory(['status', wiId], checkout, reg)).stdout).toMatch(/merged/);
+    expect((await git(['--git-dir', bare, 'show', 'main:NOTES.md'])).stdout).toBe('# Notes\n');
   });
 
   it('cancels the work when the issue is closed', async () => {

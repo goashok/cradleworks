@@ -890,7 +890,8 @@ async function findTarget(repository: WorkItemRepository, store: StateStore, id:
     if (!wi) throw new UsageError(`no work item ${id}`);
     return { wi, ...(wi.tasks.length === 1 ? { task: wi.tasks[0]! } : {}) };
   }
-  for (const e of await store.query({ types: ['tasks_planned'] })) {
+  // Tasks come from the plan, and the checks of a whole feature from the event that starts them.
+  for (const e of await store.query({ types: ['tasks_planned', 'feature_check_started'] })) {
     const planned = (e.payload as { tasks?: Array<{ taskId: string }> }).tasks ?? [];
     if (planned.some((t) => t.taskId === id)) {
       const wi = await repository.load(e.streamId);
