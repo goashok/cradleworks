@@ -503,7 +503,8 @@ touches, so with `related_repos` the branch must exist in each of them.
 
 A work item that is **blocked** says why, both on the issue and in `factory status <wi>`. That
 happens when the spec agent couldn't produce a spec, or the planner's plan broke the rules twice.
-Fix what's needed, for example by making the issue clearer, then reply `/retry`. A task that
+Fix what's needed, for example by making the issue clearer, then reply `/retry` (or
+`factory resume <wi>`, or **Try again** in the console). A task that
 **escalates** or **fails** is handled the same way as one from `factory submit`
 (`factory retry <task>`, or `factory cancel <wi>`). See
 [Verify, rework and approve](verify-and-approve.md).

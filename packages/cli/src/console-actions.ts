@@ -22,6 +22,9 @@ export function commandFor(form: Record<string, string>): string[] | undefined {
       const usd = Number(form.usd);
       return Number.isFinite(usd) && usd > 0 ? ['budget', 'extend', id, '--usd', String(usd), '--no-run'] : undefined;
     }
+    // A stopped work item carries on from where it stopped: the same as `/retry` on the issue.
+    case 'resume':
+      return id.startsWith('wi_') ? ['resume', id] : undefined;
     case 'cancel':
       return reason ? ['cancel', id, '--reason', reason] : undefined;
     // One request of an approved breakdown, by its number; `anyway` starts it before the ones it comes after.

@@ -122,6 +122,7 @@ function workItemActions(wi: WorkItem, token: string): string {
   if (wi.state === 'awaiting_spec_approval') decide.push(form(token, 'approve', wi.id, `Approve the ${what}`, '', 'primary'), form(token, 'reject', wi.id, `Send the ${what} back`, REASON));
   // A plan with more tasks than one request may hold: break the request down instead.
   if (wi.state === 'blocked' && wi.kind !== 'breakdown' && wi.blockedReason?.includes(BREAKDOWN_LABEL)) decide.push(form(token, 'break_down_instead', wi.id, 'Break it down instead', '', 'primary'));
+  if (wi.state === 'blocked') decide.push(form(token, 'resume', wi.id, 'Try again', '', decide.length ? '' : 'primary'));
   const waiting = wi.tasks.filter((t) => taskActions(t, token, false).length);
   for (const t of waiting) decide.push(...taskActions(t, token, waiting.length > 1));
   const cancel = form(token, 'cancel', wi.id, 'Cancel this work', '<input type="text" name="reason" placeholder="Why cancel?" required aria-label="Reason for cancelling">', 'danger');

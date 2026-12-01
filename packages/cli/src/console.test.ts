@@ -147,6 +147,8 @@ describe('console helpers', () => {
     expect(commandFor({ action: 'submit_request', id: 'wi_1', n: '0' })).toBeUndefined();
     expect(commandFor({ action: 'submit_request', id: 'task_1', n: '1' })).toBeUndefined();
     expect(commandFor({ action: 'break_down_instead', id: 'wi_1' })).toEqual(['request', '--breakdown', '--instead-of', 'wi_1']);
+    expect(commandFor({ action: 'resume', id: 'wi_1' })).toEqual(['resume', 'wi_1']);
+    expect(commandFor({ action: 'resume', id: 'task_1' })).toBeUndefined();
   });
 
   it('turns a new request into the command that opens it, with no way to slip in an option', () => {
