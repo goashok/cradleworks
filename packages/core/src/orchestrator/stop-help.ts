@@ -9,6 +9,8 @@ export interface StopHelp {
   title: string;
   /** A few sentences on why, quoting what the factory saw. */
   why: string[];
+  /** The lines of a check's output that show what failed. */
+  output?: string[];
   /** Things the person can do, the likeliest first. */
   tryThis: string[];
   /** A retry note that fits the case, to start from. */
@@ -60,6 +62,7 @@ function plain(text: string): string {
 }
 
 const NOISE = /^\s*$|\bLOG:\s|checkpoint|database system|^\s*(Test Files|Tests|Start at|Duration|Isolate)\b|workers spawned|isolate: false|^[\s⎯─-]+(\[\d+\/\d+\])?[\s⎯─-]*$/;
+const BARE_DIFF = /^\s*[-+]\s*(Expected|Received)\s*$/;
 const SIGNAL = /\bFAIL\b|✗|×|●|AssertionError|\bError\b|error TS\d+|\bexpected\b|^\s*[-+]\s|ERR!|Cannot find|not found|ECONNREFUSED|timed out/i;
 
 /** The lines of a check's output that say what failed: failing test names and assertions. */
@@ -71,7 +74,7 @@ export function failureHighlights(output: string | undefined, max = 10): string[
     .filter((l) => !NOISE.test(l));
   const picked: string[] = [];
   for (const l of lines) {
-    if (!SIGNAL.test(l)) continue;
+    if (!SIGNAL.test(l) || BARE_DIFF.test(l)) continue;
     const short = l.trim().length > 220 ? `${l.trim().slice(0, 217)}…` : l.trim();
     if (!picked.includes(short)) picked.push(short);
     if (picked.length >= max) break;
@@ -181,14 +184,14 @@ export function explainStop(task: Pick<Task, 'id' | 'state' | 'lastReason' | 're
           why: [
             `On attempt ${i + 1} every check passed, but the reviewer sent it back: "${asked}"`,
             `The builder did what the reviewer asked, and then ${checkWords(check.name)} failed${names.length ? `: ${list(names.map((n) => `"${n}"`))}` : ''}. The two want different things, so the work goes back and forth.`,
-            ...failureHighlights(check.outputTail, 4).map((l) => `> ${l}`),
           ],
+          output: failureHighlights(check.outputTail, 4),
           tryThis: [
             `Decide which is right, and say so in a retry note. The builder and the reviewer both read it${check.name === 'acceptance' ? ', and so does the tester' : ''}.`,
             `To keep the code as it was on attempt ${i + 1} (the tests' side): say what to keep, and tell the reviewer not to ask for that change again.`,
             check.name === 'acceptance' ? `To go with the reviewer: say so, and tell the tester how the test should change.` : `To go with the reviewer: say so, and say how the tests should change.`,
           ],
-          example: `Keep it as on attempt ${i + 1}: … Reviewer: do not ask for "${quote(before.review.reasons[0] ?? '', 80)}" again; this is my decision.`,
+          example: `Keep … as it was on attempt ${i + 1}, because …. Reviewer: this is my decision, do not ask for that change again.`,
         };
       }
     }
@@ -205,9 +208,9 @@ export function explainStop(task: Pick<Task, 'id' | 'state' | 'lastReason' | 're
       title: `${checkWords(check.name).replace(/^the /, 'The ').replace(/ \(.*\)$/, '')} ${check.outcome === 'timed_out' ? 'timed out' : 'failed'}${times > 1 ? ` on ${times} attempts` : ''}`,
       why: [
         `${checkWords(check.name).replace(/^t/, 'T')} ${check.outcome === 'timed_out' ? 'ran out of time' : 'failed'} after ${attempts} attempt${attempts === 1 ? '' : 's'}${names.length ? `. Failing: ${list(names.map((n) => `"${n}"`))}` : ''}.`,
-        ...highlights.map((l) => `> ${l}`),
         ...(lastFailed.length > 1 ? [`Also failed: ${list(lastFailed.slice(1).map((c) => checkWords(c.name)))}.`] : []),
       ],
+      ...(highlights.length ? { output: highlights } : {}),
       tryThis: isAcceptance
         ? ['Compare what the test expects with the spec.', BUILDER_NOTE, TESTER_NOTE]
         : [
@@ -243,6 +246,7 @@ export function explainStop(task: Pick<Task, 'id' | 'state' | 'lastReason' | 're
 
 /** The same help as Markdown, for an issue comment. */
 export function stopHelpMarkdown(help: StopHelp): string {
-  const why = help.why.map((l) => (l.startsWith('> ') || l.startsWith('- ') ? l : `${l}`)).join('\n\n');
-  return [`**${help.title}**`, '', why, '', '**What you can try**', '', ...help.tryThis.map((t) => `- ${t}`), ...(help.example ? ['', `For example: \`/retry ${help.example}\``] : [])].join('\n');
+  const why = help.why.join('\n\n');
+  const output = help.output?.length ? ['', '```text', ...help.output, '```'] : [];
+  return [`**${help.title}**`, '', why, ...output, '', '**What you can try**', '', ...help.tryThis.map((t) => `- ${t}`), ...(help.example ? ['', `For example: \`/retry ${help.example}\``] : [])].join('\n');
 }

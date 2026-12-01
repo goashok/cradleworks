@@ -137,9 +137,7 @@ export function stopHelpHtml(wi: WorkItem, events: StoredEvent[]): string {
     .map((t) => {
       const help = explainStop(t, events);
       if (!help) return '';
-      const why = help.why
-        .map((l) => (l.startsWith('> ') ? `<pre class="small">${esc(l.slice(2))}</pre>` : `<p>${prose(l.replace(/^- /, '• '))}</p>`))
-        .join('');
+      const why = help.why.map((l) => `<p>${prose(l.replace(/^- /, '• '))}</p>`).join('') + (help.output?.length ? `<pre class="small">${esc(help.output.join('\n'))}</pre>` : '');
       return `<section class="card stop-help"><h3>${esc(t.title)}: ${esc(help.title)}</h3>${why}<p><b>What you can try</b></p><ul>${help.tryThis.map((x) => `<li>${prose(x)}</li>`).join('')}</ul>${help.example ? `<p class="muted small">For example: <code>${esc(help.example)}</code></p>` : ''}</section>`;
     })
     .join('');

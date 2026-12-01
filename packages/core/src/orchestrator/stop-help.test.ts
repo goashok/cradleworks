@@ -64,7 +64,7 @@ describe('explainStop', () => {
   it('explains a project check that failed, and the environment as a cause', () => {
     const help = explainStop(task, [recorded(evidence([['test', 'failed', 'Error: connect ECONNREFUSED 127.0.0.1:5432']])), recorded(evidence([['test', 'failed', 'Error: connect ECONNREFUSED 127.0.0.1:5432']]))])!;
     expect(help.title).toBe("The project's own tests failed on 2 attempts");
-    expect(help.why).toContain('> Error: connect ECONNREFUSED 127.0.0.1:5432');
+    expect(help.output).toContain('Error: connect ECONNREFUSED 127.0.0.1:5432');
     expect(help.tryThis.join(' ')).toContain('.factory/factory.yaml');
   });
 
