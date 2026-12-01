@@ -63,6 +63,8 @@ export async function run(argv: string[], io: CliEnv): Promise<number> {
         return await verify(rest, io);
       case 'cancel':
         return await cancel(rest, io);
+      case 'done':
+        return await done(rest, io);
       case 'request':
         return await requestCommand(rest, io);
       case 'breakdown':
@@ -160,6 +162,8 @@ const USAGE = `Usage:
                                     Raise a paused task's cap and carry on, or a requester's cap
   factory cancel <id> [--reason <text>]
                                     Cancel a work item
+  factory done <id>                 Say the steps a merged work item left for a person are done,
+                                    and close its issue: the same as /done on the issue
   factory review <change.patch> --title <text> [--task <file.md>] [--base <branch>] [--check <name>] [--json]
                                     Have the reviewer judge a change the factory didn't build, as
                                     Verify's reviewer would; nothing is pushed or merged. Exits 0
@@ -874,6 +878,27 @@ async function cancel(args: string[], io: CliEnv): Promise<number> {
     return 0;
   } finally {
     await store.close().catch(() => undefined);
+  }
+}
+
+async function done(args: string[], io: CliEnv): Promise<number> {
+  const { positionals } = parseArgs({ args, allowPositionals: true, options: {} });
+  const [id] = positionals;
+  if (!id?.startsWith('wi_') || positionals.length > 1) throw new UsageError('done takes one work item id (wi_…)');
+  const ctx = await openProject(io);
+  try {
+    const wi = await ctx.repository.load(id);
+    if (!wi) throw new UsageError(`no work item ${id}`);
+    try {
+      await ctx.orchestrator.finishFollowUps(wi.id, { by: await requester(ctx.repoRoot, io) });
+    } catch (error) {
+      io.stderr(`factory: ${(error as Error).message}\n`);
+      return 1;
+    }
+    io.stdout(`Marked the steps left for a person on ${wi.id} as done${ctx.tracker && !wi.source.id.startsWith('submitted:') ? ', and closed its issue' : ''}.\n`);
+    return 0;
+  } finally {
+    await ctx.close();
   }
 }
 

@@ -31,6 +31,10 @@ describe('console views', () => {
   it('says in a sentence where the work stands and when a person is needed', () => {
     expect(headline(wi({ state: 'awaiting_spec_approval' }))).toMatchObject({ needsYou: true, tone: 'wait' });
     expect(headline(wi({ state: 'merged', tasks: [task({ state: 'merged' }), task({ id: 'task_2', state: 'merged' })] })).text).toBe('Done. All 2 tasks are merged.');
+    // Merged with steps left for a person: they need doing, and someone to say so.
+    const left = wi({ state: 'merged', tasks: [task({ state: 'merged' })], followUps: ['Rotate the old keys'] });
+    expect(headline(left)).toEqual({ text: 'The change is merged. One step is left for a person; the issue stays open until you mark it done.', tone: 'wait', needsYou: true });
+    expect(headline({ ...left, followUpsDone: { by: 'sam', at: '2026-11-23T10:00:00Z' } })).toMatchObject({ text: 'Done. The change is merged.', needsYou: false });
     const waiting = headline(wi({ tasks: [task({ state: 'ready', title: 'Add export' })] }));
     expect(waiting).toMatchObject({ needsYou: true });
     expect(waiting.text).toContain('“Add export” — waiting for approval');

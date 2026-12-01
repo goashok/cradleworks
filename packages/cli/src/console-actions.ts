@@ -28,6 +28,9 @@ export function commandFor(form: Record<string, string>): string[] | undefined {
       return id.startsWith('wi_') ? ['resume', id] : undefined;
     case 'cancel':
       return reason ? ['cancel', id, '--reason', reason] : undefined;
+    // The steps a merged work item left for a person are done: closes its issue.
+    case 'follow_ups_done':
+      return id.startsWith('wi_') ? ['done', id] : undefined;
     // One request of an approved breakdown, by its number; `anyway` starts it before the ones it comes after.
     case 'submit_request': {
       const n = Number(form.n);

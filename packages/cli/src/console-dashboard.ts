@@ -5,19 +5,21 @@
 // Pure: no I/O. Everything from the store is escaped.
 
 import type { Run, WorkItem } from '@cradleworks/core';
-import { chip, esc, headline, money, outcomeChip, runName, waitsForPerson, when } from './console-view.ts';
+import { chip, esc, followUpsLeft, headline, money, outcomeChip, runName, waitsForPerson, when } from './console-view.ts';
 
 const WAITING = new Set(['awaiting_spec_approval', 'awaiting_change_approval', 'blocked']);
 export const FINISHED = new Set(['merged', 'failed', 'cancelled']);
 const DAY = 86_400_000;
 
 export function needsPerson(wi: WorkItem): boolean {
+  if (followUpsLeft(wi)) return true;
   if (FINISHED.has(wi.state)) return false;
   return WAITING.has(wi.state) || wi.tasks.some(waitsForPerson);
 }
 
 /** What a waiting work item waits on, in a few words: the group it is counted in on the dashboard. */
 export function waitKind(wi: WorkItem): string {
+  if (followUpsLeft(wi)) return 'Steps left for you';
   if (wi.state === 'awaiting_spec_approval') return 'Spec to approve';
   if (wi.state === 'blocked') return 'Blocked';
   const t = wi.tasks.find(waitsForPerson);

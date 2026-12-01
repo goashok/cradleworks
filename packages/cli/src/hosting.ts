@@ -6,7 +6,7 @@
 export { run, commandFor, requestCommandFor, defaultRegistry } from './index.ts';
 export { PostgresStateStore } from '@cradleworks/store-postgres';
 export { BREAKDOWN_LABEL, WorkItemRepository, EventSpecStore } from '@cradleworks/core';
-export { costByRun, headline, story, taskState, waitsForPerson } from './console-view.ts';
+export { costByRun, followUpsLeft, headline, story, taskState, waitsForPerson } from './console-view.ts';
 export { explainStop, stopHelpMarkdown, type StopHelp } from '@cradleworks/core';
 export { needsPerson } from './console-dashboard.ts';
 export { formatLog } from './log.ts';

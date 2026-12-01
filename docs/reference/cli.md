@@ -11,6 +11,7 @@ factory resume <id>
 factory verify <task-id> [--note <text>]
 factory sync [<id>]
 factory cancel <id> [--reason <text>]
+factory done <id>
 factory request <title> [--body <text> | --body-file <file>] [--breakdown] [--label <name>] [--json]
 factory request --breakdown --instead-of <id> [--json]
 factory breakdown submit <id> <n> [--anyway] [--json]
@@ -163,6 +164,13 @@ work item of the project. It doesn't start any runs.
 ## `factory cancel <id>`
 
 Cancels the work item. `--reason` is stored. A work item with a branch of its own (a plan of several tasks) has its open pull requests closed and that branch deleted; otherwise its pull requests stay open.
+
+## `factory done <id>`
+
+For a merged work item whose plan left steps for a person: says they are done (or don't apply),
+records who said so, and closes its issue. The same as replying `/done` on the issue, or **Mark
+done and close the issue** in the console. Exits 1 when the work item hasn't merged, left nothing
+for a person, or was marked done already.
 
 ## `factory request <title>`
 

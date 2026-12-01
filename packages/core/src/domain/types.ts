@@ -285,6 +285,8 @@ export interface WorkItem {
   proposedTasks: Task[];
   /** Steps the latest plan leaves for a person after the work merges, such as publishing a release. */
   followUps?: string[];
+  /** Who said the follow-ups are done, and when. */
+  followUpsDone?: { by: string; at: Timestamp };
   /** Model spend on the work item so far, its own agents and its tasks'. */
   spentUsd: number;
   tasks: Task[];

@@ -56,6 +56,8 @@ export type WorkItemEvent =
   | (Base & { type: 'breakdown_drafted'; version: number; summary: string; items: Array<{ title: string; body: string; dependsOn: number[]; size: TaskSize }> })
   /** One proposed request of an approved breakdown, opened as an item of its own. */
   | (Base & { type: 'breakdown_item_submitted'; n: number; item: ExternalRef; by: string })
+  /** Every request of the breakdown was submitted and its work merged: the breakdown is done. */
+  | (Base & { type: 'breakdown_finished' })
   | (Base & { type: 'specifying_started' })
   | (Base & { type: 'spec_drafted'; specId: string; version: number })
   /** The spec agent needs answers first; the work item then blocks until someone replies. */
@@ -119,6 +121,8 @@ export type WorkItemEvent =
   | (Base & { type: 'work_item_unblocked' })
   | (Base & { type: 'work_item_failed'; reason: string })
   | (Base & { type: 'work_item_cancelled'; reason: string })
+  /** A person says the steps the plan left for them, after the work merged, are done. */
+  | (Base & { type: 'follow_ups_done'; by: string })
   | (Base & { type: 'work_item_branched'; branch: string; repos: string[] })
   | (Base & { type: 'feature_check_started'; tasks: FeatureTask[] });
 
@@ -131,6 +135,7 @@ export const WORK_ITEM_EVENT_TYPES: ReadonlySet<WorkItemEventType> = new Set<Wor
   'spec_questions_asked',
   'breakdown_drafted',
   'breakdown_item_submitted',
+  'breakdown_finished',
   'gate_decided',
   'tasks_planned',
   'task_started',
@@ -159,6 +164,7 @@ export const WORK_ITEM_EVENT_TYPES: ReadonlySet<WorkItemEventType> = new Set<Wor
   'work_item_unblocked',
   'work_item_failed',
   'work_item_cancelled',
+  'follow_ups_done',
   'work_item_branched',
   'feature_check_started',
 ]);

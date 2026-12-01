@@ -12,7 +12,7 @@ import { EventSpecStore, explainStop, WorkItemRepository, type WorkItem } from '
 import type { SpecDocument, StateStore, StoredEvent } from '@cradleworks/interfaces';
 import { SqliteStateStore } from '@cradleworks/store-sqlite';
 import { BREAKDOWN_LABEL } from '@cradleworks/core';
-import { breakdownSection, chip, costByRun, esc, headline, money, prose, runBody, runsTable, specSection, steps, story, storySection, taskCard } from './console-view.ts';
+import { breakdownSection, chip, costByRun, esc, followUpsLeft, headline, money, prose, runBody, runsTable, specSection, steps, story, storySection, taskCard } from './console-view.ts';
 import { commandFor } from './console-actions.ts';
 import { formatLog } from './log.ts';
 import { dashboardBody, FINISHED, runsListBody, workListBody, type RunFilter, type WorkFilter } from './console-dashboard.ts';
@@ -118,6 +118,9 @@ export function taskActions(t: WorkItem['tasks'][number], token: string, named: 
  * then cancelling, which is always open until the work is finished.
  */
 function workItemActions(wi: WorkItem, token: string): string {
+  if (followUpsLeft(wi)) {
+    return `<div class="actions panel"><div><p><b>Left for a person</b></p><ul>${wi.followUps!.map((f) => `<li>${prose(f)}</li>`).join('')}</ul><p class="muted small">Do these yourself; the factory can't. When they are done, or if one doesn't apply, mark them done: that closes the issue. Replying <code>/done</code> on the issue does the same.</p></div><div class="decide">${form(token, 'follow_ups_done', wi.id, 'Mark done and close the issue', '', 'primary')}</div></div>`;
+  }
   if (FINISHED.has(wi.state)) return '';
   const decide: string[] = [];
   const what = wi.kind === 'breakdown' ? 'breakdown' : 'spec';

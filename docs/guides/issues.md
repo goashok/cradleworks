@@ -186,8 +186,12 @@ whichever way the last merge was made: by `watch`, by `factory approve --merge`,
 request followed by `factory sync`.
 
 Then, if nothing is left for a person, the factory closes the issue, as GitHub does for a pull
-request that says `Closes #12`. If the plan left steps for a person, the issue stays open until
-someone has done them and closes it. Teams that close issues only after a release or a check of
+request that says `Closes #12`. If the plan left steps for a person, such as setting a secret in
+the deployment, the issue stays open, the console shows it under **Needs you** with the list, and
+the `Done` comment says what to do next. When the steps are done (or one doesn't apply), reply
+**`/done`** on the issue, press **Mark done and close the issue** in the console, or run
+`factory done <wi>`: the factory records who said so and closes the issue. Closing the issue
+yourself counts the same. Teams that close issues only after a release or a check of
 their own can turn this off with `issues.close_when_done: false`. A closed issue is reopened like
 any other; the factory doesn't pick finished work up again.
 
@@ -236,6 +240,11 @@ Only people with write access can submit. A request waits until the work of ever
 comes after has **merged**, not just been submitted, so its spec is written against code that's
 there. The factory answers each `/submit` once, on the issue: with the new issue's link, or with
 why it didn't open it. `factory status <wi>` lists each request and the issue it became.
+
+Once every request has been submitted and its work has merged, the breakdown is done: the factory
+comments `Done: all 15 requests merged` on its issue, with each request and whether it still has
+steps left for a person, and closes it (unless `issues.close_when_done` is `false`). Requests with
+steps left stay open on their own issues.
 
 **When to use which label:** use `factory` alone when you can describe one change you'd approve in
 one go: a feature or a fix whose spec would have a handful to a dozen acceptance criteria. Add

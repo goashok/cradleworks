@@ -103,6 +103,8 @@ import {
   followUpText,
   type FollowUp,
   followUpsMarkdown,
+  DONE_TAG,
+  doneCommandBy,
   plannerInput,
   plannerPrompt,
   questionsComment,
@@ -947,6 +949,7 @@ export class Orchestrator {
           continue;
         case 'broken_down': {
           await this.#submitFromIssue(project, wi, onProgress);
+          if (await this.#finishBreakdown(await this.#mustLoad(workItemId))) continue;
           const after = await this.#mustLoad(workItemId);
           const left = after.breakdown?.items.filter((i) => !i.submitted).length ?? 0;
           return { state: after.state, waitingFor: left ? `${left} request${left > 1 ? 's' : ''} to submit: /submit <n> on the issue` : 'nothing: every request was submitted' };
@@ -2093,22 +2096,101 @@ export class Orchestrator {
 
   /**
    * The closing comment on the issue; with `issues.close_when_done`, a work item whose tasks all
-   * merged, with nothing left for a person, also closes it.
+   * merged, with nothing left for a person, also closes it. With steps left for a person, the
+   * issue stays open until someone replies `/done` there (or uses the console's button).
    */
   async #announceEnd(wi: WorkItem, project?: Project): Promise<void> {
-    if (!this.#deps.tracker || !fromTracker(wi) || this.#announced.has(wi.id)) return;
+    if (!this.#deps.tracker || !fromTracker(wi)) return;
+    const leftForPerson = wi.state === 'merged' && !!wi.followUps?.length && !wi.followUpsDone;
+    if (this.#announced.has(wi.id) && !leftForPerson) return;
     this.#announced.add(wi.id);
-    const tag = gateTag('blocked', 'done').replace('blocked', 'done');
     const item = await this.#deps.tracker.getItem(wi.source).catch(() => undefined);
-    if (!item || item.comments.some((c) => c.byFactory && c.body.includes(tag))) return;
+    if (!item) return;
+    if (!item.comments.some((c) => c.byFactory && c.body.includes(DONE_TAG))) {
+      await this.#say(wi.source, `${DONE_TAG}\n${await this.#endText(wi)}`);
+      if (wi.state === 'merged' && !leftForPerson && project?.config.issues?.closeWhenDone && item.state === 'open') {
+        await this.#deps.tracker.close(wi.source).catch(() => undefined);
+      }
+      // The last request of a breakdown to merge finishes the breakdown.
+      if (wi.state === 'merged' && wi.kind !== 'breakdown') await this.#finishParentBreakdowns(wi, project);
+    }
+    if (leftForPerson && item.state === 'open') {
+      const by = doneCommandBy(item.comments);
+      if (by && (await this.#deps.tracker.canApprove(wi.source, by).catch(() => false))) await this.finishFollowUps(wi.id, { by });
+    }
+  }
+
+  async #endText(wi: WorkItem): Promise<string> {
+    if (wi.state !== 'merged') return `Stopped: ${wi.state}${wi.endReason ? ` (${wi.endReason})` : ''}.`;
+    if (wi.kind === 'breakdown') {
+      const requests = await this.#breakdownRequests(wi);
+      const open = requests.filter((r) => r.work?.followUps?.length && !r.work.followUpsDone);
+      return [
+        `Done: all ${requests.length} requests merged.`,
+        '',
+        ...requests.map((r) => `- ${r.n}. ${r.title}: ${r.url}${r.work?.followUps?.length && !r.work.followUpsDone ? ` (steps left for a person)` : ''}`),
+        ...(open.length ? ['', `${open.length === 1 ? 'One request has' : `${open.length} requests have`} steps left for a person; each stays open until they are done, with the list on its own issue.`] : []),
+      ].join('\n');
+    }
     const merged = wi.tasks.filter((t) => t.state === 'merged');
-    const text =
-      wi.state === 'merged'
-        ? `Done: ${merged.length} pull request${merged.length > 1 ? 's' : ''} merged.\n\n${merged.map((t) => `- ${t.title}${t.pr ? `: ${t.pr.url}` : ''}`).join('\n')}${wi.followUps?.length ? `\n\n${followUpsMarkdown(wi.followUps, 'Still to do, by a person')}` : ''}`
-        : `Stopped: ${wi.state}${wi.endReason ? ` (${wi.endReason})` : ''}.`;
-    await this.#say(wi.source, `${tag}\n${text}`);
-    if (wi.state === 'merged' && !wi.followUps?.length && project?.config.issues?.closeWhenDone && item.state === 'open') {
-      await this.#deps.tracker.close(wi.source).catch(() => undefined);
+    const list = `Done: ${merged.length} pull request${merged.length > 1 ? 's' : ''} merged.\n\n${merged.map((t) => `- ${t.title}${t.pr ? `: ${t.pr.url}` : ''}`).join('\n')}`;
+    if (!wi.followUps?.length) return list;
+    return `${list}\n\n${followUpsMarkdown(wi.followUps, 'Still to do, by a person')}\n\nThis issue stays open until these are done. When they are, reply **\`/done\`** here (or close the issue). If one doesn't apply, say so in your reply and \`/done\` all the same.`;
+  }
+
+  /**
+   * A person says the steps the plan left for them are done: recorded, said on the issue, and the
+   * issue closed.
+   */
+  async finishFollowUps(workItemId: string, input: { by: string; /** Closed on the tracker already: nothing to say or close. */ issueClosed?: boolean }): Promise<void> {
+    const wi = await this.#mustLoad(workItemId);
+    if (wi.state !== 'merged') throw new Error(`${workItemId} is ${wi.state.replace(/_/g, ' ')}; the steps left for a person come once it has merged`);
+    if (!wi.followUps?.length) throw new Error(`${workItemId} left nothing for a person`);
+    if (wi.followUpsDone) throw new Error(`${wi.followUpsDone.by} marked its steps done already`);
+    await this.#emit(workItemId, [{ type: 'follow_ups_done', at: this.#clock(), by: input.by }]);
+    if (!this.#deps.tracker || !fromTracker(wi) || input.issueClosed) return;
+    await this.#say(wi.source, `@${input.by} marked the steps left for a person as done. Closing this issue.`);
+    await this.#deps.tracker.close(wi.source).catch(() => undefined);
+  }
+
+  /** A merged work item with steps left for a person: picks up `/done` on its issue. */
+  async followUpsFromIssue(project: Project, workItemId: string): Promise<void> {
+    await this.#announceEnd(await this.#mustLoad(workItemId), project);
+  }
+
+  /** Each request of a breakdown that was submitted, with its own work item once the factory has it. */
+  async #breakdownRequests(wi: WorkItem): Promise<Array<{ n: number; title: string; url: string; work?: WorkItem }>> {
+    const bySource = new Map<string, string>();
+    for (const e of await this.#deps.store.query({ types: ['work_item_received'] })) {
+      const id = (e.payload as { source?: { id?: string } }).source?.id;
+      if (id) bySource.set(id, e.streamId);
+    }
+    const out: Array<{ n: number; title: string; url: string; work?: WorkItem }> = [];
+    for (const i of wi.breakdown?.items ?? []) {
+      if (!i.submitted) continue;
+      const stream = bySource.get(i.submitted.item.id);
+      const work = stream ? await this.#repo.load(stream) : undefined;
+      out.push({ n: i.n, title: i.title, url: i.submitted.item.url ?? i.submitted.item.id, ...(work ? { work } : {}) });
+    }
+    return out;
+  }
+
+  /** Ends an approved breakdown once every request is submitted and its work merged. */
+  async #finishBreakdown(wi: WorkItem): Promise<boolean> {
+    if (wi.kind !== 'breakdown' || wi.state !== 'broken_down' || !wi.breakdown?.items.length) return false;
+    if (wi.breakdown.items.some((i) => !i.submitted)) return false;
+    const requests = await this.#breakdownRequests(wi);
+    if (requests.length !== wi.breakdown.items.length || requests.some((r) => r.work?.state !== 'merged')) return false;
+    await this.#emit(wi.id, [{ type: 'breakdown_finished', at: this.#clock() }]);
+    return true;
+  }
+
+  /** The breakdowns a request was submitted from: each finishes when this was its last to merge. */
+  async #finishParentBreakdowns(wi: WorkItem, project?: Project): Promise<void> {
+    for (const e of await this.#deps.store.query({ types: ['breakdown_item_submitted'] })) {
+      if ((e.payload as { item?: { id?: string } }).item?.id !== wi.source.id) continue;
+      const parent = await this.#repo.load(e.streamId);
+      if (parent && (await this.#finishBreakdown(parent).catch(() => false))) await this.#announceEnd((await this.#repo.load(parent.id))!, project);
     }
   }
 

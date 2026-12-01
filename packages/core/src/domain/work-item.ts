@@ -65,6 +65,14 @@ function mutate(wi: WorkItem, event: WorkItemEvent): void {
   // Runs may finish after the work item has stopped; everything else needs a live item.
   if (event.type === 'run_ended') return endRun(wi, event.runId, event.outcome, event.at, fail);
   if (event.type === 'agent_cost_recorded') return recordCost(wi, event);
+  // The steps left for a person come after the merge, so they are marked done on an ended item.
+  if (event.type === 'follow_ups_done') {
+    expectState(wi, ['merged'], fail);
+    if (!wi.followUps?.length) fail('nothing was left for a person');
+    if (wi.followUpsDone) fail('the follow-ups were marked done already');
+    wi.followUpsDone = { by: event.by, at: event.at };
+    return;
+  }
   if (TERMINAL_WORK_ITEM_STATES.has(wi.state)) fail('the work item has ended');
   if (wi.state === 'blocked' && !['work_item_unblocked', 'work_item_failed', 'work_item_cancelled'].includes(event.type)) {
     fail('the work item is blocked');
@@ -113,6 +121,12 @@ function mutate(wi: WorkItem, event: WorkItemEvent): void {
       item.submitted = { item: event.item, by: event.by, at: event.at };
       return;
     }
+
+    case 'breakdown_finished':
+      expectState(wi, ['broken_down'], fail);
+      if (wi.breakdown?.items.some((i) => !i.submitted)) fail('every request must be submitted first');
+      wi.state = 'merged';
+      return;
 
     case 'spec_questions_asked':
       expectState(wi, ['specifying'], fail);

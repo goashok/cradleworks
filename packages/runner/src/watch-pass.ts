@@ -84,6 +84,16 @@ export async function runPass(target: PassTarget, options: PassOptions): Promise
       report({ kind: 'cancelled', workItem: wi, reason });
     }
   }
+  // Merged, with steps left for a person: `/done` on the issue, or closing it, says they are done.
+  for (const wi of await target.orchestrator.listWorkItems(project.config.project)) {
+    if (wi.state !== 'merged' || !wi.followUps?.length || wi.followUpsDone || wi.source.id.startsWith('submitted:')) continue;
+    try {
+      if (listed.has(wi.source.id)) await orchestrator.followUpsFromIssue(project, wi.id);
+      else if ((await tracker.getItem(wi.source).catch(() => undefined))?.state === 'closed') await orchestrator.finishFollowUps(wi.id, { by: 'a person', issueClosed: true });
+    } catch (error) {
+      report({ kind: 'error', workItem: wi, error: (error as Error).message });
+    }
+  }
   await pool(work, project.config.concurrency, async (wi) => {
     try {
       for (const note of await orchestrator.syncWorkItem(project, wi.id)) report({ kind: 'synced', workItem: wi, note });

@@ -496,6 +496,23 @@ export function commandsAfter(comments: TrackerComment[], tag: string): GateComm
   return out;
 }
 
+/** Marks the factory's closing comment on an issue, so it is posted once. */
+export const DONE_TAG = '<!-- cradleworks:done:done -->';
+
+/**
+ * Who replied `/done` after the closing comment: they say the steps left for a person are done.
+ * Whether they may is checked by the caller.
+ */
+export function doneCommandBy(comments: TrackerComment[]): string | undefined {
+  let start = -1;
+  comments.forEach((c, i) => {
+    if (c.byFactory && c.body.includes(DONE_TAG)) start = i;
+  });
+  if (start < 0) return undefined;
+  const c = comments.slice(start + 1).findLast((x) => !x.byFactory && /^\s*\/done\b/im.test(x.body));
+  return c ? (c.author.handle ?? c.author.name) : undefined;
+}
+
 /**
  * The note of a `/retry` comment, as the agent should read it: without a `--note` people type
  * from habit of the CLI (phones turn `--` into a dash) and the quotes around it.

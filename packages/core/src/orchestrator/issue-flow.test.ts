@@ -646,6 +646,28 @@ describe('issue flow', () => {
     expect(item.state).toBe(state);
   });
 
+  it('keeps an issue with steps left for a person open until someone with write access replies /done', async () => {
+    const o = orchestrator({ planner: () => [json({ tasks: [{ ...PLAN.tasks[0], criteria: [1, 2, 3] }], follow_ups: ['Publish the release'] })] });
+    const p = { ...project, config: { ...baseConfig, issues: { closeWhenDone: true }, gates: { ...baseConfig.gates, specApproval: 'skipped' as const } } };
+    const ref = issue();
+    const { workItemId } = await o.receiveItem(p, ref);
+    expect((await o.runWorkItem(p, workItemId)).state).toBe('merged');
+    const done = (await tracker.getItem(ref)).comments.find((c) => c.body.includes('Done:'))!;
+    expect(done.body).toContain('This issue stays open until these are done. When they are, reply **`/done`** here');
+
+    tracker.addComment(ref, 'mallory', '/done');
+    await o.followUpsFromIssue(p, workItemId);
+    expect((await tracker.getItem(ref)).state).toBe('open');
+
+    tracker.addComment(ref, 'sam', 'Released.\n/done');
+    await o.followUpsFromIssue(p, workItemId);
+    expect((await o.getWorkItem(workItemId))!.followUpsDone?.by).toBe('sam');
+    const item = await tracker.getItem(ref);
+    expect(item.state).toBe('closed');
+    expect(item.comments.at(-1)!.body).toContain('@sam marked the steps left for a person as done. Closing this issue.');
+    await expect(o.finishFollowUps(workItemId, { by: 'sam' })).rejects.toThrow('sam marked its steps done already');
+  });
+
   it('builds on the branch the issue names', async () => {
     await git(['--git-dir', bare, 'branch', 'release/2', 'main']);
     const o = orchestrator({ planner: () => [json({ tasks: [{ ...PLAN.tasks[0], criteria: [1, 2, 3] }] })] });
@@ -965,6 +987,33 @@ describe('breakdown', () => {
     expect((await comments(ref)).at(-1)).toBe(`Submitted request 2, "Summarise the export", for Jordan Lee (through sam): ${second.url}`);
     expect(await o.runWorkItem(project, workItemId)).toMatchObject({ state: 'broken_down', waitingFor: 'nothing: every request was submitted' });
     await expect(o.submitBreakdownItem(project, workItemId, 2, { by: 'sam' })).rejects.toThrow('request 2 was submitted already');
+  });
+
+  it('finishes and closes the breakdown once every request it submitted has merged', async () => {
+    const o = orchestrator({
+      specifier: (req) => [json(req.input.startsWith('# Request to break down') ? BREAKDOWN : SPEC)],
+      planner: () => [json({ tasks: [{ ...PLAN.tasks[0], criteria: [1, 2, 3] }] })],
+    });
+    const closing = { ...project, config: { ...baseConfig, issues: { closeWhenDone: true }, gates: { ...baseConfig.gates, specApproval: 'skipped' as const } } };
+    const ref = bigIssue();
+    const { workItemId } = await o.receiveItem(closing, ref);
+    expect((await o.runWorkItem(closing, workItemId)).state).toBe('broken_down');
+    const children = [];
+    for (const n of [1, 2]) {
+      const sent = await o.submitBreakdownItem(closing, workItemId, n, { by: 'sam', anyway: true });
+      children.push((await o.receiveItem(closing, { id: sent.id, url: sent.url })).workItemId);
+    }
+    expect((await o.runWorkItem(closing, children[0]!)).state).toBe('merged');
+    expect(await o.runWorkItem(closing, workItemId)).toMatchObject({ state: 'broken_down', waitingFor: 'nothing: every request was submitted' });
+    expect((await tracker.getItem(ref)).state).toBe('open');
+
+    // The last one to merge finishes the breakdown, with no pass over it needed.
+    expect(await o.runWorkItem(closing, children[1]!)).toMatchObject({ state: 'merged' });
+    expect((await o.getWorkItem(workItemId))!.state).toBe('merged');
+    const parent = await tracker.getItem(ref);
+    expect(parent.state).toBe('closed');
+    expect(parent.comments.at(-1)!.body).toContain('Done: all 2 requests merged.');
+    expect(parent.comments.at(-1)!.body).toContain('- 2. Summarise the export: ');
   });
 
   it('submits a request before the ones it comes after when asked to, and refuses before approval', async () => {

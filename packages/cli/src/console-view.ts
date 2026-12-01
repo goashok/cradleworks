@@ -66,6 +66,11 @@ export function waitsForPerson(t: Task): boolean {
   return ['escalated', 'budget_exceeded', 'failed', 'ready'].includes(t.state);
 }
 
+/** Merged, with steps the plan left for a person that nobody has marked done yet. */
+export function followUpsLeft(wi: WorkItem): boolean {
+  return wi.state === 'merged' && !!wi.followUps?.length && !wi.followUpsDone;
+}
+
 /** One sentence on where the work stands, and whether a person is needed. */
 export function headline(wi: WorkItem): { text: string; tone: Tone; needsYou: boolean } {
   const waitingTask = ['merged', 'failed', 'cancelled'].includes(wi.state) ? undefined : wi.tasks.find(waitsForPerson);
@@ -77,9 +82,11 @@ export function headline(wi: WorkItem): { text: string; tone: Tone; needsYou: bo
         return { text: 'The breakdown agent is reading the project and splitting the request into smaller ones.', tone: 'busy', needsYou: false };
       case 'awaiting_spec_approval':
         return { text: `The breakdown proposes ${items.length} request${items.length === 1 ? '' : 's'}, and waits for someone to approve it or send it back.`, tone: 'wait', needsYou: true };
+      case 'merged':
+        return { text: `Done. All ${items.length} requests merged.`, tone: 'ok', needsYou: false };
       case 'broken_down':
         return sent === items.length
-          ? { text: `Done. All ${items.length} requests are submitted, each as an issue of its own.`, tone: 'ok', needsYou: false }
+          ? { text: `All ${items.length} requests are submitted, each as an issue of its own. The breakdown finishes when every one has merged.`, tone: 'busy', needsYou: false }
           : { text: `Approved. ${sent} of ${items.length} requests submitted; submit the next when you are ready.`, tone: 'wait', needsYou: false };
     }
   }
@@ -94,8 +101,14 @@ export function headline(wi: WorkItem): { text: string; tone: Tone; needsYou: bo
       return wi.proposedTasks.length
         ? { text: `The planner proposed ${wi.proposedTasks.length} task${wi.proposedTasks.length > 1 ? 's' : ''}; the plan waits for its check.`, tone: 'wait', needsYou: false }
         : { text: 'The planner is splitting the spec into tasks.', tone: 'busy', needsYou: false };
-    case 'merged':
-      return { text: `Done. ${wi.tasks.length > 1 ? `All ${wi.tasks.length} tasks are` : 'The change is'} merged.`, tone: 'ok', needsYou: false };
+    case 'merged': {
+      const merged = `${wi.tasks.length > 1 ? `All ${wi.tasks.length} tasks are` : 'The change is'} merged`;
+      if (followUpsLeft(wi)) {
+        const n = wi.followUps!.length;
+        return { text: `${merged}. ${n === 1 ? 'One step is' : `${n} steps are`} left for a person; the issue stays open until you mark ${n === 1 ? 'it' : 'them'} done.`, tone: 'wait', needsYou: true };
+      }
+      return { text: `Done. ${merged}.`, tone: 'ok', needsYou: false };
+    }
     case 'blocked':
       return { text: `Stopped: ${wi.blockedReason ?? 'it is blocked'}.`, tone: 'wait', needsYou: true };
     case 'failed':
@@ -118,7 +131,7 @@ export function headline(wi: WorkItem): { text: string; tone: Tone; needsYou: bo
 /** Where the work item is on its way: request, spec, plan, build, done. */
 export function steps(wi: WorkItem): string {
   if (wi.kind === 'breakdown') {
-    const at = wi.state === 'broken_down' ? 2 : wi.state === 'received' ? 0 : 1;
+    const at = wi.state === 'merged' ? 3 : wi.state === 'broken_down' ? 2 : wi.state === 'received' ? 0 : 1;
     const stoppedHere = ['blocked', 'failed', 'cancelled'].includes(wi.state) || headline(wi).needsYou;
     return `<ol class="steps">${['Request', 'Breakdown', 'Submit requests']
       .map((n, i) => `<li class="${i < at ? 'done' : i === at ? (stoppedHere ? 'stop' : 'now') : ''}">${esc(n)}</li>`)
@@ -222,6 +235,12 @@ export function story(wi: WorkItem, wiEvents: StoredEvent[]): StoryLine[] {
       }
       case 'breakdown_item_submitted':
         add(`Request ${String(p.n)} submitted by ${String(p.by)}.`, 'idle');
+        break;
+      case 'breakdown_finished':
+        add('Every request merged: the breakdown is done.', 'ok');
+        break;
+      case 'follow_ups_done':
+        add(`${String(p.by)} marked the steps left for a person as done.`, 'ok');
         break;
       case 'tasks_planned': {
         const n = (p.tasks as unknown[] | undefined)?.length ?? 0;
