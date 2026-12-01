@@ -74,6 +74,14 @@ describe('explainStop', () => {
     expect(help.why).toContain('- Missing a test for the 429.');
   });
 
+  it('says a usage limit is not a problem with the work', () => {
+    const reason = "paused: the agent hit a usage or credit limit (You've hit your 5-hour limit · resets 7pm (UTC)). Retry once it resets.";
+    const help = explainStop({ ...task, lastReason: reason }, [{ type: 'task_declined', payload: { taskId: TASK, reason } }])!;
+    expect(help.title).toBe('The agent hit its usage limit');
+    expect(help.why[0]).toContain('it resets 7pm (UTC)');
+    expect(help.tryThis[0]).toMatch(/^Wait until the limit resets/);
+  });
+
   it('has nothing to say about a task that is not waiting on a person', () => {
     expect(explainStop({ ...task, state: 'ready' }, [])).toBeUndefined();
   });

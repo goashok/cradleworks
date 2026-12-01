@@ -140,6 +140,17 @@ export function explainStop(task: Pick<Task, 'id' | 'state' | 'lastReason' | 're
     };
   }
 
+  // 2a. The agent ran out of its usage or credit allowance: nothing is wrong with the work.
+  const limit = [last?.kind === 'declined' ? last.reason : '', task.lastReason ?? ''].find((r) => /usage or credit limit|usage limit|credit balance|rate limit/i.test(r));
+  if (limit) {
+    const resets = /\bresets ([^.()]*(?:\([^)]*\))?)/i.exec(limit)?.[1];
+    return {
+      title: 'The agent hit its usage limit',
+      why: [`The AI account the factory uses ran out of its allowance${resets ? ` (it resets ${resets.trim()})` : ''}, so the agent stopped part-way. Nothing is wrong with the work itself.`, `Factory: ${quote(limit)}`],
+      tryThis: ['Wait until the limit resets, then retry. No note is needed: it carries on with the same task.', "If this happens often, raise the account's plan or limits, or run fewer requests at once."],
+    };
+  }
+
   // 2. The builder changed nothing and said why.
   if (last?.kind === 'declined') {
     const acceptanceFailed = lastEvidence ? failed(lastEvidence).some((c) => c.name === 'acceptance') : false;
