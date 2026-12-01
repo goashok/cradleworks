@@ -45,3 +45,4 @@ export { agentCheckPrompt, implementerPrompt, reviewerPrompt } from './prompts.t
 export { advisoryReason, caseTask, CONTROLS, DRILL_DIR, drillCases, KNOWN_MISSES, parseKnownMisses, type DrillCase } from './drill.ts';
 export { checkBudget, extendUserBudget, isBudgetStop, periodKey, userSpend, type BudgetCheck, type BudgetPeriod, type UserSpend } from './budget.ts';
 export { PROTECTED_PATHS, protectedPathsIn, scanDiffForSecrets, describeSecrets, HardRuleError, type SecretFinding, type SecretPattern } from './hard-rules.ts';
+export { explainStop, failingTests, failureHighlights, stopHelpMarkdown, type StopHelp } from './stop-help.ts';

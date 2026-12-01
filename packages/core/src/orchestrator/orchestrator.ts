@@ -3,6 +3,7 @@
 // until the change passes or needs a human, and applies the change gate.
 // Every decision lands in the work item's stream; every step lands in the run's stream.
 
+import { explainStop, stopHelpMarkdown, type StopHelp } from './stop-help.ts';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -484,7 +485,7 @@ export class Orchestrator {
       }
 
       step = 'agent';
-      const taskText = `# ${task.title}\n\n${task.description ?? ''}`.trim() + (upstream ? `\n\n${upstream}` : '') + (spec ? `\n\n## The spec this task is part of\n\n${specBody(spec)}\n\nOther tasks may cover the rest of the spec; do only this task.` : '') + personNotesSection(task);
+      const taskText = `# ${task.title}\n\n${task.description ?? ''}`.trim() + (upstream ? `\n\n${upstream}` : '') + (spec ? `\n\n## The spec this task is part of\n\n${specBody(spec)}\n\nOther tasks may cover the rest of the spec; do only this task.` : '') + personNotesSection(task) + (task.personNotes?.length && task.acceptanceTests ? TESTS_NOTE_HINT : '');
       const humanNote = task.lastReason && task.lastReason !== task.evidence?.reason ? task.lastReason : undefined;
       const input = fresh
         ? `${taskText}\n\n${rebuildFeedback(base, branch, task.lastReason)}`
@@ -736,6 +737,7 @@ export class Orchestrator {
 
       // The tester's acceptance tests: written once per task from the spec, without the diff.
       const spec = await this.#specFor(task);
+      let acceptanceTests: { files: string[]; patch: string } | undefined;
       if (checksPassed && spec && project.config.verify.tester) {
         step = 'acceptance';
         let tests = findTask(await this.#mustLoad(workItemId), taskId).acceptanceTests;
@@ -745,6 +747,7 @@ export class Orchestrator {
           tests = written.tests;
         }
         if (tests && tests.files.length > 0) {
+          acceptanceTests = tests;
           // A fresh start, so the tester's tests don't see what the project's own tests left behind.
           if (services) await services.restart();
           const result = await runAcceptance(this.#deps.sandbox, sandbox, tests, project.config.stack.commands.test, this.#deps.checkTimeoutSeconds ?? 1200, testEnv, restart);
@@ -772,7 +775,7 @@ export class Orchestrator {
       if (checksPassed) {
         step = 'review';
         const upstream = await this.#upstream(given, project, wi, task, sandbox, log);
-        const reviewed = await this.#runReviewer(project, log, runId, profile, sandbox, base, reviewInput(task, checks, spec) + (upstream ? `\n\n${upstream}` : ''), { project, workItemId, taskId });
+        const reviewed = await this.#runReviewer(project, log, runId, profile, sandbox, base, reviewInput(task, checks, spec, acceptanceTests) + (upstream ? `\n\n${upstream}` : ''), { project, workItemId, taskId });
         cost += reviewed.cost;
         if (reviewed.stop) {
           const latest = await this.#mustLoad(workItemId);
@@ -1562,7 +1565,14 @@ export class Orchestrator {
       if (outcome.state === 'budget_exceeded') {
         await this.#say(wi.source, `**${task.title}** is paused: ${(outcome.reason ?? 'its budget is used up').replace(/^budget: /, '')}.\n\nRaise the cap with \`factory budget extend ${task.id} --usd <amount>\` (or the requester's with \`factory budget extend --user <name> --usd <amount>\`, then \`factory budget extend ${task.id}\`).`);
       } else if (outcome.state === 'escalated' || outcome.state === 'failed') {
-        await this.#say(wi.source, `**${task.title}** ${outcome.state === 'failed' ? 'failed' : 'needs a person'}: ${outcome.reason ?? 'see the run log'}${outcome.pr ? ` ([pull request](${outcome.pr.url}))` : ''}\n\n${outcome.state === 'escalated' ? `Reply **\`/retry <what to do differently>\`** to give it another go (or \`factory retry ${task.id} --note "…"\`), or stop with \`factory cancel ${wi.id}\`.` : `Cancel with \`factory cancel ${wi.id}\`, or file the task again.`}`);
+        const help = outcome.state === 'escalated' ? await this.#stopHelp(wi.id, task.id) : undefined;
+        const pr = outcome.pr ? ` ([pull request](${outcome.pr.url}))` : '';
+        await this.#say(
+          wi.source,
+          help
+            ? `**${task.title}** needs a person${pr}.\n\n${stopHelpMarkdown(help)}\n\nReply **\`/retry <your note>\`** to give it another go with your note (or \`factory retry ${task.id} --note "…"\`), or stop with \`factory cancel ${wi.id}\`.`
+            : `**${task.title}** ${outcome.state === 'failed' ? 'failed' : 'needs a person'}: ${outcome.reason ?? 'see the run log'}${pr}\n\n${outcome.state === 'escalated' ? `Reply **\`/retry <what to do differently>\`** to give it another go (or \`factory retry ${task.id} --note "…"\`), or stop with \`factory cancel ${wi.id}\`.` : `Cancel with \`factory cancel ${wi.id}\`, or file the task again.`}`,
+        );
       } else if (outcome.awaitingApproval && outcome.pr && task.feature) {
         // One message once every repository's check has passed: the person decides once.
         const now = await this.#mustLoad(wi.id);
@@ -1581,6 +1591,18 @@ export class Orchestrator {
       const message = error instanceof Error ? error.message : String(error);
       onProgress({ kind: 'task_error', taskId: task.id, title: task.title, error: message });
       if (fromTracker(wi)) await this.#say(wi.source, `**${task.title}** stopped on an error: ${message}`);
+    }
+  }
+
+  /** Why a task stopped for a person and what they can try, from its history. */
+  async #stopHelp(workItemId: string, taskId: string): Promise<StopHelp | undefined> {
+    try {
+      const wi = await this.#mustLoad(workItemId);
+      const task = wi.tasks.find((t) => t.id === taskId);
+      if (!task) return undefined;
+      return explainStop(task, await this.#deps.store.query({ streamIds: [workItemId] }));
+    } catch {
+      return undefined;
     }
   }
 
@@ -2866,6 +2888,10 @@ function shortId(id: string): string {
  * What people said about the task since the spec was approved, for the builder and the reviewer
  * alike: so a change made because a person asked for it is not undone or sent back for it.
  */
+/** For the builder: instructions about the acceptance tests are the tester's to carry out. */
+const TESTS_NOTE_HINT =
+  '\n\nYou cannot change the acceptance tests: the tester owns them. Where an instruction above says an acceptance test is wrong, do not change code to satisfy that test; make any other change asked for, and if that leaves nothing to change, finish without changes and say so. The tester then reviews its tests with these instructions.';
+
 export function personNotesSection(task: Pick<Task, 'personNotes'>): string {
   if (!task.personNotes?.length) return '';
   return [
@@ -2879,7 +2905,10 @@ export function personNotesSection(task: Pick<Task, 'personNotes'>): string {
   ].join('\n');
 }
 
-function reviewInput(task: Pick<Task, 'title' | 'description' | 'personNotes'>, checks: Evidence['checks'], spec?: SpecDocument): string {
+/** How much of the acceptance tests the reviewer is shown; the files are named either way. */
+const REVIEW_TESTS_CHARS = 40_000;
+
+export function reviewInput(task: Pick<Task, 'title' | 'description' | 'personNotes'>, checks: Evidence['checks'], spec?: SpecDocument, acceptance?: { files: string[]; patch: string }): string {
   const lines = [`# Task: ${task.title}`, '', task.description?.trim() || '_(no description)_'];
   if (spec) lines.push('', `## The spec this task is part of: ${spec.title}`, '', specBody(spec), '', 'Judge this task against the criteria it covers; other tasks cover the rest.');
   const notes = personNotesSection(task);
@@ -2887,6 +2916,22 @@ function reviewInput(task: Pick<Task, 'title' | 'description' | 'personNotes'>, 
   lines.push('', '## Project checks on this branch');
   if (!checks.length) lines.push('- None were run for this review; run what you need.');
   for (const c of checks) lines.push(`- \`${c.name}\` (\`${c.command}\`): ${c.outcome}${c.flaky ? ' (failed once, passed on a second run)' : ''}`);
+  if (acceptance?.files.length) {
+    const passed = checks.find((c) => c.name === 'acceptance')?.outcome === 'passed';
+    const patch = acceptance.patch.length > REVIEW_TESTS_CHARS ? `${acceptance.patch.slice(0, REVIEW_TESTS_CHARS)}\n… (cut; the rest is not shown)` : acceptance.patch;
+    lines.push(
+      '',
+      '## The acceptance tests',
+      '',
+      `A tester agent wrote these from the spec, without seeing the change, and Verify ran them${passed ? ': they pass' : ''}. They are not on the branch. Files: ${acceptance.files.map((f) => `\`${f}\``).join(', ')}.`,
+      '',
+      'Do not ask for a change that would make one of them fail: the builder would have to choose between you and the tests, and the work would go back and forth. Where the spec could be read two ways and these tests settle it one way, accept their reading. If you are sure a test misreads the spec, give the verdict "escalate", naming the test and the criterion, so a person decides.',
+      '',
+      '```diff',
+      patch.trimEnd(),
+      '```',
+    );
+  }
   return lines.join('\n');
 }
 

@@ -8,11 +8,11 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
-import { EventSpecStore, WorkItemRepository, type WorkItem } from '@cradleworks/core';
+import { EventSpecStore, explainStop, WorkItemRepository, type WorkItem } from '@cradleworks/core';
 import type { SpecDocument, StateStore, StoredEvent } from '@cradleworks/interfaces';
 import { SqliteStateStore } from '@cradleworks/store-sqlite';
 import { BREAKDOWN_LABEL } from '@cradleworks/core';
-import { breakdownSection, chip, costByRun, esc, headline, money, runBody, runsTable, specSection, steps, story, storySection, taskCard } from './console-view.ts';
+import { breakdownSection, chip, costByRun, esc, headline, money, prose, runBody, runsTable, specSection, steps, story, storySection, taskCard } from './console-view.ts';
 import { commandFor } from './console-actions.ts';
 import { formatLog } from './log.ts';
 import { dashboardBody, FINISHED, runsListBody, workListBody, type RunFilter, type WorkFilter } from './console-dashboard.ts';
@@ -131,6 +131,20 @@ function workItemActions(wi: WorkItem, token: string): string {
   return `<div class="actions panel">${decide.length ? `<div class="decide">${decide.join('')}</div><div class="or">or</div>` : ''}<div>${cancel}</div></div>`;
 }
 
+/** For each task that stopped for a person: what went wrong and what to try, in plain words. */
+export function stopHelpHtml(wi: WorkItem, events: StoredEvent[]): string {
+  return wi.tasks
+    .map((t) => {
+      const help = explainStop(t, events);
+      if (!help) return '';
+      const why = help.why
+        .map((l) => (l.startsWith('> ') ? `<pre class="small">${esc(l.slice(2))}</pre>` : `<p>${prose(l.replace(/^- /, '• '))}</p>`))
+        .join('');
+      return `<section class="card stop-help"><h3>${esc(t.title)}: ${esc(help.title)}</h3>${why}<p><b>What you can try</b></p><ul>${help.tryThis.map((x) => `<li>${prose(x)}</li>`).join('')}</ul>${help.example ? `<p class="muted small">For example: <code>${esc(help.example)}</code></p>` : ''}</section>`;
+    })
+    .join('');
+}
+
 export interface WorkItemExtras {
   /** The work item's own events, for its story and the cost of each run. */
   events?: StoredEvent[];
@@ -149,7 +163,7 @@ export function workItemPage(wi: WorkItem, description: string, token: string, n
   const body = `${notice ? `<div class="notice">${esc(notice)}</div>` : ''}<p class="crumbs"><a href="/">Dashboard</a> · <a href="/work">Work</a></p><h1>${esc(wi.title)}</h1>
 <p class="muted small">${esc(wi.projectId)} · asked by ${esc(wi.requester)} · started ${esc(new Date(wi.createdAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }))} · spent ${money(wi.spentUsd)}${source}</p>
 ${steps(wi)}
-<div class="headline ${h.tone}"><div>${h.needsYou ? `${chip('Needs you', 'wait')} ` : ''}${esc(h.text)}</div>${workItemActions(wi, token)}</div>
+<div class="headline ${h.tone}"><div>${h.needsYou ? `${chip('Needs you', 'wait')} ` : ''}${esc(h.text)}</div>${FINISHED.has(wi.state) ? '' : stopHelpHtml(wi, events)}${workItemActions(wi, token)}</div>
 ${specSection(extras.spec, wi)}
 ${breakdownSection(wi, (n, waits) => (FINISHED.has(wi.state) ? '' : form(token, 'submit_request', wi.id, waits.length ? `Submit request ${n} anyway` : `Submit request ${n}`, `<input type="hidden" name="n" value="${n}">${waits.length ? '<input type="hidden" name="anyway" value="yes">' : ''}`, waits.length ? '' : 'primary')), extras.mergedRequests)}
 ${wi.tasks.length ? `<h2>Tasks</h2>${wi.tasks.map((t) => taskCard(t, wi, !FINISHED.has(wi.state) && taskActions(t, token, false, !!wi.featureBranch).length ? '<p class="muted small">↑ Your choices for this task are at the top of the page.</p>' : '')).join('')}` : planned}

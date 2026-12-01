@@ -282,7 +282,11 @@ function mutate(wi: WorkItem, event: WorkItemEvent): void {
       task.extraLoops += event.extraLoops;
       task.state = 'rework';
       if (event.note) task.lastReason = event.note;
-      if (event.note && event.byPerson) (task.personNotes ??= []).push({ by: event.grantedBy, note: event.note, at: event.at });
+      if (event.note && event.byPerson) {
+        (task.personNotes ??= []).push({ by: event.grantedBy, note: event.note, at: event.at });
+        // A person's instructions may be about the acceptance tests: the tester may review them again.
+        if (task.testDisputes) task.testDisputes = 0;
+      }
       break;
     }
 

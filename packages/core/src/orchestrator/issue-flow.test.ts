@@ -724,7 +724,7 @@ describe('/retry on the issue', () => {
     await o.runWorkItem(project, workItemId);
     const stuck = (await o.getWorkItem(workItemId))!.tasks.find((t) => t.title === 'Write export')!;
     expect(stuck.state).toBe('escalated');
-    expect((await tracker.getItem(ref)).comments.some((c) => c.body.includes('/retry <what to do differently>'))).toBe(true);
+    expect((await tracker.getItem(ref)).comments.some((c) => c.body.includes('/retry <your note>'))).toBe(true);
 
     // A pass with no reply leaves it; a reply typed on a phone ("—note" and curly quotes) moves it.
     await o.runWorkItem(project, workItemId);
@@ -796,6 +796,45 @@ describe('disputed acceptance tests', () => {
     expect(task.state).toBe('escalated');
     expect(task.lastReason).toContain('Implementer: I changed nothing');
     expect(task.lastReason).toContain('Tester: Criterion 1 needs the export to be CSV.');
+  });
+
+  it("gives the tester another review with a person's note, after it stood by its test", async () => {
+    const reviewInputs: string[] = [];
+    const o = orchestrator({
+      tester: (req) => {
+        if (req.rolePrompt.includes('declined to change the code')) {
+          reviewInputs.push(req.input);
+          if (!req.input.includes('# What a person decided')) return [json({ verdict: 'upheld', reasons: ['Criterion 1 needs the export to be CSV.'] })];
+          return [write('export.acceptance.sh', 'test -f export.txt\n'), json({ verdict: 'revised', reasons: ['As the person said, only the file must exist.'] })];
+        }
+        const file = Object.entries(FILE).find(([title]) => req.input.includes(`# Task: ${title}`))?.[1] ?? 'none.txt';
+        return [{ kind: 'message', text: 'Tests written.' }, write(`${file.replace('.txt', '')}.acceptance.sh`, req.input.includes('# Task: Write export') ? 'grep -q CSV export.txt\n' : `test -f ${file}\n`)];
+      },
+      implementer: (req) => {
+        const title = /^# (.*?)(?: \(rework \d+\))?$/m.exec(req.input)?.[1] ?? '';
+        const rework = req.input.includes('## Rework (attempt');
+        return [{ kind: 'message', text: rework ? 'I changed nothing: the failing acceptance test asks for CSV, which the spec never says.' : `Did ${title}.` }, write(FILE[title] ?? 'other.txt')];
+      },
+    });
+    const ref = issue();
+    const { workItemId } = await o.receiveItem(project, ref);
+    await o.runWorkItem(project, workItemId);
+    tracker.addComment(ref, 'sam', '/approve');
+    await o.runWorkItem(project, workItemId);
+    const stuck = (await o.getWorkItem(workItemId))!.tasks.find((t) => t.title === 'Write export')!;
+    expect(stuck.state).toBe('escalated');
+    // The issue says, in plain words, who disagrees and what a person can do.
+    const said = (await tracker.getItem(ref)).comments.map((c) => c.body).join('\n');
+    expect(said).toContain('The builder and the tester disagree about the acceptance tests');
+    expect(said).toContain('**What you can try**');
+
+    tracker.addComment(ref, 'sam', '/retry Tester: the spec never asks for CSV; check only that export.txt exists.');
+    await o.runWorkItem(project, workItemId);
+    const task = (await o.getWorkItem(workItemId))!.tasks.find((t) => t.id === stuck.id)!;
+    expect(task.state).toBe('merged');
+    expect(task.acceptanceTests?.patch).toContain('+test -f export.txt');
+    expect(reviewInputs).toHaveLength(2);
+    expect(reviewInputs[1]).toContain('sam: Tester: the spec never asks for CSV');
   });
 });
 

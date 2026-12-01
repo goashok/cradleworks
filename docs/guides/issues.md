@@ -280,7 +280,7 @@ Before you `/approve` a spec, check three things:
 | issue | `/approve [note]` | write access | Approves the spec or plan that's waiting |
 | issue | `/reject <reason>` | write access | Sends it back; the reason goes to the agent. A reject without a reason is ignored. |
 | issue | `/retry` | write access | Continues a work item that's blocked |
-| issue | `/retry <note>` | write access | After a task needs a person: gives it another attempt, and the note (what to do differently) goes to the agent |
+| issue | `/retry <note>` | write access | After a task needs a person: gives it another attempt, and the note (what to do differently) goes to the builder, the reviewer and the tester |
 | issue | `/submit <n> [anyway]` | write access | Opens request `<n>` of an approved breakdown as an issue of its own |
 | issue | any reply | the requester (or anyone) | Answers the spec agent's questions |
 | CLI | `factory approve <wi>` | you | Same as `/approve` |
@@ -338,6 +338,15 @@ reason, and judges the test against the spec:
 
 - **revised**: it fixes the test, and Verify runs again with the new version.
 - **upheld**: the code misses the spec. The task escalates, and the reason gives both sides.
+
+Only the tester can change its tests. If you side with the implementer, retry with a note that
+says what the test should check (for example `/retry Tester: give the second classified another
+title`). The note reaches the tester too, and a person's note gives it another review, so it can
+fix the test even after it has used its own.
+
+The reviewer is shown the acceptance tests and asked not to request a change that would make one
+of them fail. Where it thinks a test misreads the spec, it asks a person instead, so the work does
+not go back and forth between the two.
 
 `factory log <run>` shows the review as a `tests` line.
 
@@ -506,8 +515,11 @@ A work item that is **blocked** says why, both on the issue and in `factory stat
 happens when the spec agent couldn't produce a spec, or the planner's plan broke the rules twice.
 Fix what's needed, for example by making the issue clearer, then reply `/retry` (or
 `factory resume <wi>`, or **Try again** in the console). A task that
-**escalates** (needs a person) says why on the issue. Reply `/retry <what to do differently>`
-to give it another attempt. The note reaches the builder and the reviewer on every later attempt, and where it
+**escalates** (needs a person) says why on the issue and in the console, in plain words: what
+went wrong (a check that kept failing and the failing tests, a reviewer that kept sending it back,
+the reviewer and the tests asking for opposite things, or an implementer that thinks a test is
+wrong), and what you can try, with an example note. Reply `/retry <your note>`
+to give it another attempt. The note reaches the builder, the reviewer and the tester on every later attempt, and where it
 differs from the spec, the note wins for that task (so you can settle something the spec got wrong). **Retry** in the console, with its note
 field, and `factory retry <task> --note "…"` do the same. A task that **fails** is final:
 `factory cancel <wi>`, or file the task again. See

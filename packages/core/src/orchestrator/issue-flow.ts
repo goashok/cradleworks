@@ -379,7 +379,17 @@ export function testReviewPrompt(config: ProjectConfig, contextFiles: string[]):
   ].join('\n');
 }
 
-export function testReviewInput(spec: SpecDocument, task: { title: string; description?: string }, tests: { files: string[] }, failure: string, dispute: string): string {
+export function testReviewInput(spec: SpecDocument, task: { title: string; description?: string; personNotes?: { by: string; note: string }[] }, tests: { files: string[] }, failure: string, dispute: string): string {
+  const notes = task.personNotes?.length
+    ? [
+        '',
+        '# What a person decided',
+        '',
+        'Someone who approves this work read the failure and gave these instructions. Where they say what your tests should check, they win over your reading of the spec: revise the tests to match them. The latest comes last.',
+        '',
+        ...task.personNotes.map((n) => `- ${n.by}: ${n.note.replace(/\s+/g, ' ').trim()}`),
+      ]
+    : [];
   return [
     `# Task: ${task.title}`,
     '',
@@ -398,6 +408,7 @@ export function testReviewInput(spec: SpecDocument, task: { title: string; descr
     "# The implementer's reason for not changing the code",
     '',
     dispute.trim(),
+    ...notes,
     '',
     `# Spec: ${spec.title}`,
     '',
