@@ -76,7 +76,7 @@ factory submit task.md
   ├─ record work item + one task (spec and plan gates recorded as "skipped": you wrote the spec)
   │
   └─ Build station
-       1. clone        fresh checkout of the base branch (default main)
+       1. clone        fresh checkout of the base branch (default: the repository's own)
        2. sandbox      git worktree on branch factory/task-xxxxxxxx, bind-mounted into a new
                        Docker container from stack.image; network only via the allow-list proxy
        3. context      .factory/rules/*.md matched and size-budgeted (256 KB); the list is logged

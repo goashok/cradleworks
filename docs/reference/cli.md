@@ -97,7 +97,7 @@ gate. It runs in the foreground.
 
 | Option | Meaning |
 | --- | --- |
-| `--base <branch>` | The branch to start from and open the PR against. Default `main`. |
+| `--base <branch>` | The branch to start from and open the PR against. Default: the repository's default branch (`origin/HEAD`), or `main` when the clone doesn't say. |
 | `--build-only` | Stop after the PR opens, without Verify. |
 
 The task file must start with a `# Title` line. The rest is the description. See

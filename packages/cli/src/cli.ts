@@ -1448,7 +1448,10 @@ async function openProject(io: CliEnv, dir: string = io.cwd): Promise<ProjectCon
     knowledge: knowledgeSource(io),
     ...(orgPack(io) ? { orgPack: orgPack(io)! } : {}),
   });
-  const project: Project = { repo, config, ...(Object.keys(related).length ? { related } : {}) };
+  // Work branches off, and merges into, the branch the repository's own clone calls its default
+  // (`master` in many older repositories); `main` only when the clone doesn't say.
+  const baseBranch = await defaultBranch(repoRoot);
+  const project: Project = { repo, config, ...(baseBranch ? { baseBranch } : {}), ...(Object.keys(related).length ? { related } : {}) };
   return { repoRoot, project, orchestrator, store, repository: new WorkItemRepository(store), ...(tracker ? { tracker } : {}), close: () => store.close() };
 }
 
@@ -1486,6 +1489,13 @@ async function requester(repoRoot: string, io: CliEnv): Promise<string> {
   if (actor) return actor;
   const name = await gitOutput(['config', 'user.name'], repoRoot).catch(() => '');
   return name || io.env.USER || userInfo().username;
+}
+
+/** The remote's default branch as this clone knows it (`origin/HEAD`), if it knows it. */
+export async function defaultBranch(repoRoot: string): Promise<string | undefined> {
+  const ref = await gitOutput(['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], repoRoot).catch(() => '');
+  const name = ref.startsWith('origin/') ? ref.slice('origin/'.length) : '';
+  return /^[\w./-]{1,200}$/.test(name) ? name : undefined;
 }
 
 async function gitOutput(args: string[], cwd: string): Promise<string> {
