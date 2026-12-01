@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBareRepo, git, ScriptedAgentRuntime } from '@cradleworks/contracts/fakes';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { commandFor, esc, sameOrigin, startConsole, workItemPage } from './console.ts';
+import { commandFor, esc, sameOrigin, startConsole, taskActions, workItemPage } from './console.ts';
 import { defaultRegistry, requestCommandFor, run, type Registry } from './index.ts';
 
 const FACTORY_YAML = `project: demo
@@ -130,6 +130,13 @@ describe('console helpers', () => {
     expect(two).toContain('Retry “Fix totals”');
     const done = workItemPage({ ...base, state: 'cancelled', tasks: [task] } as never, '', 'tok');
     expect(done).not.toContain('<form');
+  });
+
+  it('asks nothing of a task that merges into its request\'s own branch by itself', () => {
+    const t = { id: 'task_1', title: 'Schema', state: 'ready', changeApproved: false } as Parameters<typeof taskActions>[0];
+    expect(taskActions(t, 'tok', false, true)).toEqual([]);
+    expect(taskActions({ ...t, feature: true }, 'tok', false, true).join('')).toContain('Approve and merge');
+    expect(taskActions(t, 'tok', false).join('')).toContain('Approve and merge');
   });
 
   it('maps only known actions with what they need', () => {

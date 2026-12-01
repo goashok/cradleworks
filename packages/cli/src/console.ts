@@ -100,8 +100,10 @@ function form(token: string, action: string, id: string, label: string, extra = 
 const REASON = '<input type="text" name="reason" placeholder="Reason" required>';
 
 /** The decisions one task waits on, as buttons; `named` puts the task's title on them. */
-function taskActions(t: WorkItem['tasks'][number], token: string, named: boolean): string[] {
+export function taskActions(t: WorkItem['tasks'][number], token: string, named: boolean, ownBranch = false): string[] {
   const of = named ? ` “${t.title}”` : '';
+  // On the request's own branch, a task merges into it by itself once it passes: nothing to decide.
+  if (t.state === 'ready' && ownBranch && !t.feature) return [];
   if (t.state === 'ready' && !t.changeApproved) {
     return [form(token, 'approve_merge', t.id, `Approve and merge${of}`, '', 'primary'), form(token, 'approve', t.id, `Approve only${of}`), form(token, 'reject', t.id, 'Send back', REASON)];
   }
@@ -123,8 +125,8 @@ function workItemActions(wi: WorkItem, token: string): string {
   // A plan with more tasks than one request may hold: break the request down instead.
   if (wi.state === 'blocked' && wi.kind !== 'breakdown' && wi.blockedReason?.includes(BREAKDOWN_LABEL)) decide.push(form(token, 'break_down_instead', wi.id, 'Break it down instead', '', 'primary'));
   if (wi.state === 'blocked') decide.push(form(token, 'resume', wi.id, 'Try again', '', decide.length ? '' : 'primary'));
-  const waiting = wi.tasks.filter((t) => taskActions(t, token, false).length);
-  for (const t of waiting) decide.push(...taskActions(t, token, waiting.length > 1));
+  const waiting = wi.tasks.filter((t) => taskActions(t, token, false, !!wi.featureBranch).length);
+  for (const t of waiting) decide.push(...taskActions(t, token, waiting.length > 1, !!wi.featureBranch));
   const cancel = form(token, 'cancel', wi.id, 'Cancel this work', '<input type="text" name="reason" placeholder="Why cancel?" required aria-label="Reason for cancelling">', 'danger');
   return `<div class="actions panel">${decide.length ? `<div class="decide">${decide.join('')}</div><div class="or">or</div>` : ''}<div>${cancel}</div></div>`;
 }
@@ -150,7 +152,7 @@ ${steps(wi)}
 <div class="headline ${h.tone}"><div>${h.needsYou ? `${chip('Needs you', 'wait')} ` : ''}${esc(h.text)}</div>${workItemActions(wi, token)}</div>
 ${specSection(extras.spec, wi)}
 ${breakdownSection(wi, (n, waits) => (FINISHED.has(wi.state) ? '' : form(token, 'submit_request', wi.id, waits.length ? `Submit request ${n} anyway` : `Submit request ${n}`, `<input type="hidden" name="n" value="${n}">${waits.length ? '<input type="hidden" name="anyway" value="yes">' : ''}`, waits.length ? '' : 'primary')), extras.mergedRequests)}
-${wi.tasks.length ? `<h2>Tasks</h2>${wi.tasks.map((t) => taskCard(t, wi, !FINISHED.has(wi.state) && taskActions(t, token, false).length ? '<p class="muted small">↑ Your choices for this task are at the top of the page.</p>' : '')).join('')}` : planned}
+${wi.tasks.length ? `<h2>Tasks</h2>${wi.tasks.map((t) => taskCard(t, wi, !FINISHED.has(wi.state) && taskActions(t, token, false, !!wi.featureBranch).length ? '<p class="muted small">↑ Your choices for this task are at the top of the page.</p>' : '')).join('')}` : planned}
 ${storySection(story(wi, events))}
 ${runsTable(wi, costByRun(events))}
 <details class="card"><summary><b>Raw status</b> <span class="muted small">as <code>factory status</code> prints it</span></summary><pre>${esc(description)}</pre></details>`;
