@@ -282,6 +282,7 @@ function mutate(wi: WorkItem, event: WorkItemEvent): void {
       task.extraLoops += event.extraLoops;
       task.state = 'rework';
       if (event.note) task.lastReason = event.note;
+      if (event.note && event.byPerson) (task.personNotes ??= []).push({ by: event.grantedBy, note: event.note, at: event.at });
       break;
     }
 
@@ -474,6 +475,7 @@ function decideGate(
       } else {
         task.gateReworks += 1;
         task.lastReason = event.reason;
+        if (event.mode === 'human') (task.personNotes ??= []).push({ by: event.decidedBy, note: event.reason, at: event.at });
         task.state = 'rework';
         task.changeApproved = false;
       }

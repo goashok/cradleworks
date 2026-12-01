@@ -144,7 +144,7 @@ Gives an `escalated` task more attempts and carries on. A `failed` task (its bui
 | Option | Meaning |
 | --- | --- |
 | `--loops <n>` | How many more attempts. Default 1. |
-| `--note <text>` | Feedback for the agent, e.g. what to do differently. Without one, the agent is told what stopped it last time. On the issue, `/retry <note>` does the same. |
+| `--note <text>` | Feedback for the agent, e.g. what to do differently. The builder and the reviewer read it on every later attempt, and it holds over the spec for this task. Without one, the agent is told what stopped it last time. On the issue, `/retry <note>` does the same. |
 | `--no-run` | Record the retry without running. |
 
 ## `factory resume <id>`

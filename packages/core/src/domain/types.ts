@@ -93,6 +93,12 @@ export interface Task {
   budgetUsd?: number;
   mergedSha?: string;
   lastReason?: string;
+  /**
+   * What people told the agents about this task after the spec was approved: retry notes and
+   * reasons for sending a change back. Every later build and review reads them; they hold over
+   * the task and the spec where they differ.
+   */
+  personNotes?: { by: string; note: string; at: string }[];
   /** The latest Verify result, the basis for rework feedback and the change gate. */
   evidence?: Evidence;
   /** Project the task changes, when it isn't the work item's own. */

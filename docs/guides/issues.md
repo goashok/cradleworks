@@ -507,7 +507,8 @@ happens when the spec agent couldn't produce a spec, or the planner's plan broke
 Fix what's needed, for example by making the issue clearer, then reply `/retry` (or
 `factory resume <wi>`, or **Try again** in the console). A task that
 **escalates** (needs a person) says why on the issue. Reply `/retry <what to do differently>`
-to give it another attempt; the note reaches the agent. **Retry** in the console, with its note
+to give it another attempt. The note reaches the builder and the reviewer on every later attempt, and where it
+differs from the spec, the note wins for that task (so you can settle something the spec got wrong). **Retry** in the console, with its note
 field, and `factory retry <task> --note "…"` do the same. A task that **fails** is final:
 `factory cancel <wi>`, or file the task again. See
 [Verify, rework and approve](verify-and-approve.md).

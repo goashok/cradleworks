@@ -701,8 +701,13 @@ describe('usage limits', () => {
 describe('/retry on the issue', () => {
   it('gives a task that needs a person another go, with the note from the comment', async () => {
     const inputs: string[] = [];
+    const reviews: string[] = [];
     let tries = 0;
     const o = orchestrator({
+      reviewer: (req) => {
+        if (req.input.includes('# Task: Write export')) reviews.push(req.input);
+        return [PASS];
+      },
       implementer: (req) => {
         const title = /^# (.*?)(?: \(rework \d+\))?$/m.exec(req.input)?.[1] ?? '';
         if (title === 'Write export') {
@@ -729,6 +734,10 @@ describe('/retry on the issue', () => {
     expect((await o.getWorkItem(workItemId))!.tasks.find((t) => t.id === stuck.id)!.state).toBe('merged');
     expect(inputs.at(-1)).toContain('Write the file in plain text.');
     expect(inputs.at(-1)).not.toContain('note \u201c');
+    // The reviewer reads what the person decided, so it does not send the change back for it.
+    expect(reviews.at(-1)).toContain('## What a person decided for this task');
+    expect(reviews.at(-1)).toContain('sam: Write the file in plain text.');
+    expect((await o.getWorkItem(workItemId))!.tasks.find((t) => t.id === stuck.id)!.personNotes).toMatchObject([{ by: 'sam', note: 'Write the file in plain text.' }]);
   });
 
   it('reads the note people type after /retry', () => {

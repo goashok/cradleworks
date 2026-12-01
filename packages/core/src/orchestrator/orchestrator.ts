@@ -484,7 +484,7 @@ export class Orchestrator {
       }
 
       step = 'agent';
-      const taskText = `# ${task.title}\n\n${task.description ?? ''}`.trim() + (upstream ? `\n\n${upstream}` : '') + (spec ? `\n\n## The spec this task is part of\n\n${specBody(spec)}\n\nOther tasks may cover the rest of the spec; do only this task.` : '');
+      const taskText = `# ${task.title}\n\n${task.description ?? ''}`.trim() + (upstream ? `\n\n${upstream}` : '') + (spec ? `\n\n## The spec this task is part of\n\n${specBody(spec)}\n\nOther tasks may cover the rest of the spec; do only this task.` : '') + personNotesSection(task);
       const humanNote = task.lastReason && task.lastReason !== task.evidence?.reason ? task.lastReason : undefined;
       const input = fresh
         ? `${taskText}\n\n${rebuildFeedback(base, branch, task.lastReason)}`
@@ -2151,7 +2151,7 @@ export class Orchestrator {
     if (task.state !== 'escalated') throw new Error(`task ${taskId} is ${task.state}; only an escalated task can be retried`);
     // With no note, say what stopped it: "you changed nothing" only when that is what happened.
     const note = input.note?.trim() || (task.lastReason || task.pr ? `A person granted another attempt after: ${task.lastReason ?? 'an escalation'}` : 'A person read your reason for not changing anything and wants the change made.');
-    await this.#emit(wi.id, [{ type: 'task_retry_granted', at: this.#clock(), taskId, grantedBy: input.by, extraLoops: input.extraLoops ?? 1, note }]);
+    await this.#emit(wi.id, [{ type: 'task_retry_granted', at: this.#clock(), taskId, grantedBy: input.by, extraLoops: input.extraLoops ?? 1, note, ...(input.note?.trim() ? { byPerson: true } : {}) }]);
   }
 
   /**
@@ -2862,9 +2862,28 @@ function shortId(id: string): string {
   return rest ? `${kind}-${rest.slice(0, 8)}` : id;
 }
 
-function reviewInput(task: Pick<Task, 'title' | 'description'>, checks: Evidence['checks'], spec?: SpecDocument): string {
+/**
+ * What people said about the task since the spec was approved, for the builder and the reviewer
+ * alike: so a change made because a person asked for it is not undone or sent back for it.
+ */
+export function personNotesSection(task: Pick<Task, 'personNotes'>): string {
+  if (!task.personNotes?.length) return '';
+  return [
+    '',
+    '',
+    '## What a person decided for this task',
+    '',
+    'Someone who approves this work gave these instructions after the spec was approved. Where they differ from the task or the spec, they win: follow them, and do not undo or send back a change for following them. The latest comes last.',
+    '',
+    ...task.personNotes.map((n) => `- ${n.by}: ${n.note.replace(/\s+/g, ' ').trim()}`),
+  ].join('\n');
+}
+
+function reviewInput(task: Pick<Task, 'title' | 'description' | 'personNotes'>, checks: Evidence['checks'], spec?: SpecDocument): string {
   const lines = [`# Task: ${task.title}`, '', task.description?.trim() || '_(no description)_'];
   if (spec) lines.push('', `## The spec this task is part of: ${spec.title}`, '', specBody(spec), '', 'Judge this task against the criteria it covers; other tasks cover the rest.');
+  const notes = personNotesSection(task);
+  if (notes) lines.push(notes.trimStart());
   lines.push('', '## Project checks on this branch');
   if (!checks.length) lines.push('- None were run for this review; run what you need.');
   for (const c of checks) lines.push(`- \`${c.name}\` (\`${c.command}\`): ${c.outcome}${c.flaky ? ' (failed once, passed on a second run)' : ''}`);
