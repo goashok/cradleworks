@@ -90,7 +90,10 @@ goes in the agent's environment instead.)
 
 **A secret scan before every push.** What the run added is scanned for private keys, passwords in
 URLs, the token formats of the common hosted services, and files that hold secrets by
-convention (`.env`, `*.pem`, `id_rsa`, `.netrc` and the like; `.env.example` is fine). A hit
+convention (`.env`, `*.pem`, `id_rsa`, `.netrc` and the like; `.env.example` is fine). A password
+in a URL that is plainly a placeholder (`<password>`, `{password}`, `changeme`, `xxxxxxxx`, or one
+that contains `password`, `example`, `fake` or `dummy`) is not a hit, so sample files and docs can
+show a connection string. A hit
 escalates the task and nothing is pushed. The reason names the file, line and kind of secret,
 never the value.
 

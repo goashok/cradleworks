@@ -20,7 +20,7 @@ import type { AgentRunRequest } from '@cradleworks/interfaces';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ProjectConfig } from '../config/types.ts';
 import { BREAKDOWN_LABEL, checkBreakdown, MAX_BREAKDOWN_ITEMS, parseBreakdown } from './breakdown.ts';
-import { checkPlan, commandsAfter, parseFollowUps, parsePlan, parseSpecAnswer, testerPrompt } from './issue-flow.ts';
+import { checkPlan, commandsAfter, parseFollowUps, parsePlan, parseSpecAnswer, retryNote, testerPrompt } from './issue-flow.ts';
 import { Orchestrator, WorkItemRepository, type Project, type WorkProgress } from './index.ts';
 
 // Tests are the `*acceptance*.sh` scripts plus the checks in `checks/`; each must exit 0.
@@ -695,6 +695,47 @@ describe('usage limits', () => {
     expect(first.reason).toMatch(/^paused: the agent hit a usage or credit limit/);
     await o.retryTask(workItemId, taskId, { by: 'alex' });
     expect((await o.runTask(project, workItemId, taskId)).state).toBe('merged');
+  });
+});
+
+describe('/retry on the issue', () => {
+  it('gives a task that needs a person another go, with the note from the comment', async () => {
+    const inputs: string[] = [];
+    let tries = 0;
+    const o = orchestrator({
+      implementer: (req) => {
+        const title = /^# (.*?)(?: \(rework \d+\))?$/m.exec(req.input)?.[1] ?? '';
+        if (title === 'Write export') {
+          inputs.push(req.input);
+          if (++tries === 1) return [{ kind: 'fail', error: "You've hit your 5-hour limit · resets 7pm (UTC)" }];
+        }
+        return [{ kind: 'message', text: `Did ${title}.` }, write(FILE[title] ?? 'other.txt')];
+      },
+    });
+    const ref = issue();
+    const { workItemId } = await o.receiveItem(project, ref);
+    await o.runWorkItem(project, workItemId);
+    tracker.addComment(ref, 'sam', '/approve');
+    await o.runWorkItem(project, workItemId);
+    const stuck = (await o.getWorkItem(workItemId))!.tasks.find((t) => t.title === 'Write export')!;
+    expect(stuck.state).toBe('escalated');
+    expect((await tracker.getItem(ref)).comments.some((c) => c.body.includes('/retry <what to do differently>'))).toBe(true);
+
+    // A pass with no reply leaves it; a reply typed on a phone ("—note" and curly quotes) moves it.
+    await o.runWorkItem(project, workItemId);
+    expect((await o.getWorkItem(workItemId))!.tasks.find((t) => t.id === stuck.id)!.state).toBe('escalated');
+    tracker.addComment(ref, 'sam', '/retry \u2014note \u201c Write the file in plain text.\u201d');
+    await o.runWorkItem(project, workItemId);
+    expect((await o.getWorkItem(workItemId))!.tasks.find((t) => t.id === stuck.id)!.state).toBe('merged');
+    expect(inputs.at(-1)).toContain('Write the file in plain text.');
+    expect(inputs.at(-1)).not.toContain('note \u201c');
+  });
+
+  it('reads the note people type after /retry', () => {
+    expect(retryNote('--note "use a placeholder"')).toBe('use a placeholder');
+    expect(retryNote('\u2014note \u201c Remove it.\u201d')).toBe('Remove it.');
+    expect(retryNote('use port 5433')).toBe('use port 5433');
+    expect(retryNote('')).toBe('');
   });
 });
 

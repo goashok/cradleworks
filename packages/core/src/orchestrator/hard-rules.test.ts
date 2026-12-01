@@ -55,6 +55,9 @@ describe('secret scan', () => {
   it('ignores removed lines, example env files and placeholders, and takes extra patterns', () => {
     const removed = `--- a/k.txt\n+++ b/k.txt\n@@ -1 +0,0 @@\n-${PRIVATE_KEY}\n`;
     expect(scanDiffForSecrets(removed + diff('.env.example', 'A=') + diff('db.ts', 'const url = `db://app:${PASSWORD}@db/x`;'))).toEqual([]);
+    const placeholders = ['db://app:<password>@localhost/db', 'db://app:{password}@db/x', 'db://shop:shop_dev_password@localhost:5432/shop', 'db://root:changeme@db', 'cache://u:xxxxxxxx@cache', 'db://u:your_password_here@h/d', 'db://u:example123@h/d'];
+    expect(scanDiffForSecrets(diff('README.md', ...placeholders))).toEqual([]);
+    expect(scanDiffForSecrets(diff('db.ts', 'db://app:Xk29vq77Lmw@db.example.com/x'))).toEqual([{ file: 'db.ts', line: 3, kind: 'password in a URL' }]);
     expect(scanDiffForSecrets(diff('a.ts', 'token = "zz_1234567890"'), [{ kind: 'test token', pattern: /\bzz_\d{10}\b/ }])).toEqual([{ file: 'a.ts', line: 3, kind: 'test token' }]);
   });
 });

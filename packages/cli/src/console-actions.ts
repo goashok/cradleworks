@@ -16,8 +16,9 @@ export function commandFor(form: Record<string, string>): string[] | undefined {
       return id.startsWith('task_') ? ['approve', id, '--merge'] : undefined;
     case 'reject':
       return reason ? ['reject', id, '--reason', reason, '--no-run'] : undefined;
+    // `reason` here is what to do differently; it reaches the agent as feedback.
     case 'retry':
-      return ['retry', id, '--no-run'];
+      return ['retry', id, ...(reason ? [`--note=${reason}`] : []), '--no-run'];
     case 'extend': {
       const usd = Number(form.usd);
       return Number.isFinite(usd) && usd > 0 ? ['budget', 'extend', id, '--usd', String(usd), '--no-run'] : undefined;

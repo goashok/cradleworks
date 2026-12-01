@@ -52,7 +52,7 @@ export interface SecretPattern {
 /** Formats every secret scan looks for; the CLI adds known token formats of hosted services. */
 const CONTENT_PATTERNS: readonly SecretPattern[] = [
   { kind: 'private key', pattern: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY( BLOCK)?-----/ },
-  { kind: 'password in a URL', pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s:/@$]{8,}@[^\s/]+/i },
+  { kind: 'password in a URL', pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:(?![^\s:/@]*(?:password|passwd|changeme|change_me|example|placeholder|dummy|fake|sample|redacted|your_?pass))(?![<{\[]|(.)\1{7,}@)[^\s:/@$]{8,}@[^\s/]+/i },
 ];
 
 /** Files that hold secrets by convention, wherever their content came from. */
@@ -99,5 +99,5 @@ export function scanDiffForSecrets(diff: string, extra: readonly SecretPattern[]
 
 export function describeSecrets(findings: SecretFinding[]): string {
   const where = findings.slice(0, 5).map((f) => `${f.kind} in ${f.file}${f.line ? `:${f.line}` : ''}`);
-  return `the change adds what looks like a secret (${where.join('; ')}${findings.length > 5 ? `; and ${findings.length - 5} more` : ''}), so nothing was pushed. Remove it (load it from the environment or a secret store instead) and retry.`;
+  return `the change adds what looks like a secret (${where.join('; ')}${findings.length > 5 ? `; and ${findings.length - 5} more` : ''}), so nothing was pushed. Remove it (load it from the environment or a secret store instead) and retry.${findings.some((f) => f.kind === 'password in a URL') ? ' An example value in a sample file or the docs can show the password as a placeholder, such as `<password>`, `${DB_PASSWORD}` or `changeme`.' : ''}`;
 }

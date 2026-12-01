@@ -92,6 +92,7 @@ import {
   MAX_TASKS,
   checkPlan,
   commandsAfter,
+  retryNote,
   gateTag,
   parseCheck,
   parsePlan,
@@ -955,6 +956,7 @@ export class Orchestrator {
           if (!(await this.#planGate(project, wi, onProgress))) return { state: wi.state, waitingFor: 'plan approval: /approve or /reject on the issue' };
           continue;
         default: {
+          await this.#retryFromIssue(wi);
           const waitingFor = await this.#runTasks(project, workItemId, onProgress);
           const after = await this.#mustLoad(workItemId);
           if (TERMINAL_WORK_ITEM_STATES.has(after.state)) continue;
@@ -1415,6 +1417,22 @@ export class Orchestrator {
     return undefined;
   }
 
+  /**
+   * `/retry <note>` on the issue, after the comment saying a task needs a person, gives that task
+   * another attempt with the note, as `factory retry <task> --note` does.
+   */
+  async #retryFromIssue(wi: WorkItem): Promise<void> {
+    if (!fromTracker(wi) || !wi.tasks.some((t) => t.state === 'escalated')) return;
+    const tracker = this.#tracker();
+    const item = await tracker.getItem(wi.source);
+    for (const task of wi.tasks.filter((t) => t.state === 'escalated')) {
+      const c = commandsAfter(item.comments, `factory retry ${task.id}`).findLast((x) => x.kind === 'retry');
+      if (!c || !(await tracker.canApprove(wi.source, c.by))) continue;
+      const note = retryNote(c.note);
+      await this.retryTask(wi.id, task.id, { by: c.by, ...(note ? { note } : {}) });
+    }
+  }
+
   async #block(wi: WorkItem, reason: string, onProgress: (p: WorkProgress) => void): Promise<void> {
     await this.#emit(wi.id, [{ type: 'work_item_blocked', at: this.#clock(), reason }]);
     onProgress({ kind: 'blocked', reason });
@@ -1544,7 +1562,7 @@ export class Orchestrator {
       if (outcome.state === 'budget_exceeded') {
         await this.#say(wi.source, `**${task.title}** is paused: ${(outcome.reason ?? 'its budget is used up').replace(/^budget: /, '')}.\n\nRaise the cap with \`factory budget extend ${task.id} --usd <amount>\` (or the requester's with \`factory budget extend --user <name> --usd <amount>\`, then \`factory budget extend ${task.id}\`).`);
       } else if (outcome.state === 'escalated' || outcome.state === 'failed') {
-        await this.#say(wi.source, `**${task.title}** ${outcome.state === 'failed' ? 'failed' : 'needs a person'}: ${outcome.reason ?? 'see the run log'}${outcome.pr ? ` ([pull request](${outcome.pr.url}))` : ''}\n\n${outcome.state === 'escalated' ? `Give it another go with \`factory retry ${task.id} --note "…"\`, or stop with \`factory cancel ${wi.id}\`.` : `Cancel with \`factory cancel ${wi.id}\`, or file the task again.`}`);
+        await this.#say(wi.source, `**${task.title}** ${outcome.state === 'failed' ? 'failed' : 'needs a person'}: ${outcome.reason ?? 'see the run log'}${outcome.pr ? ` ([pull request](${outcome.pr.url}))` : ''}\n\n${outcome.state === 'escalated' ? `Reply **\`/retry <what to do differently>\`** to give it another go (or \`factory retry ${task.id} --note "…"\`), or stop with \`factory cancel ${wi.id}\`.` : `Cancel with \`factory cancel ${wi.id}\`, or file the task again.`}`);
       } else if (outcome.awaitingApproval && outcome.pr && task.feature) {
         // One message once every repository's check has passed: the person decides once.
         const now = await this.#mustLoad(wi.id);
@@ -2131,9 +2149,8 @@ export class Orchestrator {
     const wi = await this.#mustLoad(workItemId);
     const task = findTask(wi, taskId);
     if (task.state !== 'escalated') throw new Error(`task ${taskId} is ${task.state}; only an escalated task can be retried`);
-    const note =
-      input.note?.trim() ||
-      (task.pr ? `A person granted another attempt after: ${task.lastReason ?? 'an escalation'}` : 'A person read your reason for not changing anything and wants the change made.');
+    // With no note, say what stopped it: "you changed nothing" only when that is what happened.
+    const note = input.note?.trim() || (task.lastReason || task.pr ? `A person granted another attempt after: ${task.lastReason ?? 'an escalation'}` : 'A person read your reason for not changing anything and wants the change made.');
     await this.#emit(wi.id, [{ type: 'task_retry_granted', at: this.#clock(), taskId, grantedBy: input.by, extraLoops: input.extraLoops ?? 1, note }]);
   }
 

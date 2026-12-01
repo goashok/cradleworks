@@ -280,6 +280,7 @@ Before you `/approve` a spec, check three things:
 | issue | `/approve [note]` | write access | Approves the spec or plan that's waiting |
 | issue | `/reject <reason>` | write access | Sends it back; the reason goes to the agent. A reject without a reason is ignored. |
 | issue | `/retry` | write access | Continues a work item that's blocked |
+| issue | `/retry <note>` | write access | After a task needs a person: gives it another attempt, and the note (what to do differently) goes to the agent |
 | issue | `/submit <n> [anyway]` | write access | Opens request `<n>` of an approved breakdown as an issue of its own |
 | issue | any reply | the requester (or anyone) | Answers the spec agent's questions |
 | CLI | `factory approve <wi>` | you | Same as `/approve` |
@@ -505,8 +506,10 @@ A work item that is **blocked** says why, both on the issue and in `factory stat
 happens when the spec agent couldn't produce a spec, or the planner's plan broke the rules twice.
 Fix what's needed, for example by making the issue clearer, then reply `/retry` (or
 `factory resume <wi>`, or **Try again** in the console). A task that
-**escalates** or **fails** is handled the same way as one from `factory submit`
-(`factory retry <task>`, or `factory cancel <wi>`). See
+**escalates** (needs a person) says why on the issue. Reply `/retry <what to do differently>`
+to give it another attempt; the note reaches the agent. **Retry** in the console, with its note
+field, and `factory retry <task> --note "…"` do the same. A task that **fails** is final:
+`factory cancel <wi>`, or file the task again. See
 [Verify, rework and approve](verify-and-approve.md).
 
 Every agent run, including the spec, plan, check and tester runs, has its own event log:

@@ -485,6 +485,18 @@ export function commandsAfter(comments: TrackerComment[], tag: string): GateComm
   return out;
 }
 
+/**
+ * The note of a `/retry` comment, as the agent should read it: without a `--note` people type
+ * from habit of the CLI (phones turn `--` into a dash) and the quotes around it.
+ */
+export function retryNote(text: string): string {
+  return text
+    .trim()
+    .replace(/^(?:--|[\u2013\u2014])\s*note\b\s*=?\s*/i, '')
+    .replace(/^["'\u201c\u201d\u2018\u2019]\s*([\s\S]*?)\s*["'\u201c\u201d\u2018\u2019]$/, '$1')
+    .trim();
+}
+
 /** People's comments after the factory's comment carrying `tag` (answers to questions). */
 export function repliesAfter(comments: TrackerComment[], tag: string): TrackerComment[] {
   const start = comments.findLastIndex((c) => c.byFactory && c.body.includes(tag));

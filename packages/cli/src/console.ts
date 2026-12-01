@@ -106,7 +106,7 @@ function taskActions(t: WorkItem['tasks'][number], token: string, named: boolean
     return [form(token, 'approve_merge', t.id, `Approve and merge${of}`, '', 'primary'), form(token, 'approve', t.id, `Approve only${of}`), form(token, 'reject', t.id, 'Send back', REASON)];
   }
   if (t.state === 'ready') return [form(token, 'merge', t.id, `Merge${of}`, '', 'primary')];
-  if (t.state === 'escalated' || t.state === 'failed') return [form(token, 'retry', t.id, `Retry${of}`, '', 'primary')];
+  if (t.state === 'escalated' || t.state === 'failed') return [form(token, 'retry', t.id, `Retry${of}`, '<input type="text" name="reason" placeholder="What to do differently (optional)" aria-label="What to do differently" maxlength="2000">', 'primary')];
   if (t.state === 'budget_exceeded') return [form(token, 'extend', t.id, `Extend budget${of}`, '<input type="number" name="usd" min="0.5" step="0.5" value="5" style="width:80px" aria-label="Extra US dollars">', 'primary')];
   return [];
 }

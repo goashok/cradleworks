@@ -134,6 +134,7 @@ describe('console helpers', () => {
 
   it('maps only known actions with what they need', () => {
     expect(commandFor({ action: 'retry', id: 'task_1' })).toEqual(['retry', 'task_1', '--no-run']);
+    expect(commandFor({ action: 'retry', id: 'task_1', reason: ' -use a placeholder ' })).toEqual(['retry', 'task_1', '--note=-use a placeholder', '--no-run']);
     expect(commandFor({ action: 'extend', id: 'task_1', usd: '2.5' })).toEqual(['budget', 'extend', 'task_1', '--usd', '2.5', '--no-run']);
     expect(commandFor({ action: 'cancel', id: 'wi_1' })).toBeUndefined();
     expect(commandFor({ action: 'approve', id: '--merge' })).toBeUndefined();
