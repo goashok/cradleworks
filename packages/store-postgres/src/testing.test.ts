@@ -33,7 +33,8 @@ describe.skipIf(!ready)('removeExpiredTestContainers', () => {
     const now = Date.now();
     const expired = container(now - 1000);
     const live = container(now + 60 * 60 * 1000);
-    expect(removeExpiredTestContainers(docker, now)).toBeGreaterThanOrEqual(1);
+    // Another test file starting its server at the same time may remove it first, so no count.
+    removeExpiredTestContainers(docker, now);
     expect(exists(expired)).toBe(false);
     expect(exists(live)).toBe(true);
   });
