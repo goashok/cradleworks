@@ -66,6 +66,10 @@ places:
 - **in `factory log <verify-run>`**: `check`, `review`, `ci` and `verdict` lines, with
   `--full` for outputs and every reason
 
+For a user interface, the evidence can include screenshots the tests saved, posted on the pull
+request and shown beside the change gate. They are off until the repository sets
+`verify.screenshots`; see [Screenshots of UI changes](issues.md#screenshots-of-ui-changes).
+
 ## Verifying again by hand
 
 If you push a fix to a task's branch yourself, `factory verify <task-id>` judges the branch as it

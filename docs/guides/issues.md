@@ -365,15 +365,65 @@ so there is nothing for the tester to work from.
 ## Screenshots of UI changes
 
 For a change to a user interface, the person at the change gate needs to see it, not only read the
-diff. Set a folder for screenshots:
+diff. Screenshots are **off until you turn them on**: without `verify.screenshots`, no agent is
+asked for any, and nothing is kept, even for a web app.
 
-```yaml
-verify:
-  tester: true
-  screenshots: .factory-screenshots
-```
+### Turn them on
 
-The tester is then asked to make its tests save a PNG for each acceptance criterion a person can
+Four things are needed. Each is a change to your repository, and the last three are what most often
+goes missing.
+
+1. **A folder for them**, in `.factory/factory.yaml`:
+
+   ```yaml
+   verify:
+     tester: true
+     screenshots: .factory-screenshots
+   ```
+
+   Add the folder to `.gitignore` too, so screenshots from runs on your own machine stay out of
+   commits.
+
+2. **A browser in the sandbox image.** The tests run inside the sandbox, which can reach only the
+   hosts in `sandbox.network.allow`, so install the browser when you build the image. With
+   Playwright, install your project's packages and Chromium together, so the browser matches the
+   Playwright version in your lock file:
+
+   ```dockerfile
+   ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+   COPY --from=project package.json package-lock.json /tmp/deps/
+   RUN cd /tmp/deps \
+    && npm ci --cache /opt/npm-cache --no-audit --no-fund \
+    && npx playwright install --with-deps chromium \
+    && cd / && rm -rf /tmp/deps /var/lib/apt/lists/* \
+    && chmod -R a+rwX /opt/npm-cache /opt/ms-playwright
+   ENV npm_config_cache=/opt/npm-cache
+   ```
+
+   Build it with `docker build --build-context project=. -t <image>:<next tag> .factory/image`,
+   and set the new tag as `stack.image`.
+
+3. **A way to run the app in the sandbox, with no outside services.** The browser tests start
+   the app themselves, for example through Playwright's `webServer`, and it must come up with
+   nothing but what is in the sandbox. For a front end, a mode that serves sample data is enough.
+   An app that needs a database needs one that starts inside the sandbox too, such as an embedded
+   or in-memory database loaded with sample data, or [a related repository started by
+   Verify](#testing-against-a-related-repository) for an API.
+
+4. **Browser tests in the `test` command.** Verify runs `stack.test`, so the browser tests must
+   be part of it (for example `"test": "vitest run && playwright test"`). A small helper the tests
+   share, such as `shot(page, name)` saving `.factory-screenshots/<name>.png`, keeps the names
+   right.
+
+Then check it once by hand: build the image, run the `test` command in it, and look for PNGs in
+the folder. `factory validate` checks the image exists, but not that a browser runs in it.
+
+A skill that shows agents how to start the app and use the browser tool, given to the tester and
+implementer, makes the screenshots dependable. See [Skills](add-a-project.md#skills).
+
+### What you get
+
+The tester is asked to make its tests save a PNG for each acceptance criterion a person can
 see, named after it: `.factory-screenshots/criterion-2-cancel-button-disabled.png`. Any test the
 project's `test` command runs may save screenshots there too. After the checks, Verify keeps every
 PNG in the folder:
@@ -384,14 +434,21 @@ PNG in the folder:
 - on the task, for consoles to show beside the change gate.
 
 The folder is cleared before the builder's commit and before the tester's tests are taken, so a
-screenshot never becomes part of the change. Keeping them never fails Verify: if there are none,
-or they can't be kept, the run log's `screenshots` line says why. Up to 20 are kept per Verify, at
-most 5 MB each; each Verify replaces the last one's.
+screenshot never becomes part of the change. Up to 20 are kept per Verify, at most 5 MB each; each
+Verify replaces the last one's. Hand-written tasks from `factory submit` have no tester, so they
+get screenshots only from tests the project already has.
 
-The tests need a browser in the sandbox image, and a way to run the app there without outside
-services, for example a script that starts the development server with sample data. A browser
-testing tool and a skill that shows agents how to use it, given to the tester and implementer,
-make the screenshots dependable.
+### When there are none
+
+Keeping screenshots never fails Verify, so a change can pass with none. Find out why:
+
+- **No `screenshots` line in `factory log <verify-run>`**: `verify.screenshots` isn't set for
+  this repository.
+- **`no screenshots in .factory-screenshots/`**: the tests didn't save any. Usually the image has
+  no browser, the browser tests aren't in the `test` command, or the app couldn't start in the
+  sandbox. The `test` check's output in `factory log <verify-run> --full` shows which.
+- **`can't keep files outside a branch`** or **`not kept: …`**: the source control adapter
+  couldn't store them. GitHub can.
 
 ## More than one repository
 

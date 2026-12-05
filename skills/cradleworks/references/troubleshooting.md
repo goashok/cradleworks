@@ -30,6 +30,12 @@ Find out what happened before explaining it. Every step here only reads.
 `factory docs security "The boundary"`, then `factory config explain sandbox.network.allow`.
 Adding a host widens what agents can reach: explain that and let them decide.
 
+## No screenshots on a UI change
+
+`factory log <verify-run>`: look for the `screenshots` line, then
+`factory docs issues "When there are none"`. With no line at all, the repository never turned
+them on: `factory docs issues "Turn them on"`.
+
 ## The results seem worse than before
 
 `factory stats` (split by factory config when it changed), then

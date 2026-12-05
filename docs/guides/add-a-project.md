@@ -151,6 +151,11 @@ WORKDIR /workspace
 With the Maven wrapper (`./mvnw`), allow `repo.maven.apache.org` so it can fetch Maven, plugins
 and dependencies.
 
+**For a project with a user interface**, decide now whether the person approving changes should
+see screenshots. They are off unless you set `verify.screenshots`, and they need a browser in this
+image and a way to start the app inside the sandbox. See
+[Screenshots of UI changes](issues.md#screenshots-of-ui-changes).
+
 ## 3. Write rules
 
 Rules are short Markdown files the agent is told to read and follow before it starts. They're the
@@ -293,5 +298,7 @@ Then [write a good task](writing-tasks.md), and [follow the run](runs-and-logs.m
 - [ ] one to three rule files about what's unusual in this codebase
 - [ ] optional: a prompt addition for a role that should work differently here
 - [ ] optional: skills for the roles that need them, vendored with `factory skills add`
+- [ ] for a user interface: `verify.screenshots`, a browser in the image, and browser tests in
+      `stack.test` that start the app in the sandbox
 - [ ] `factory validate` says `ok`
 - [ ] a GitHub token (`GITHUB_TOKEN` or `gh auth login`) and a Claude credential

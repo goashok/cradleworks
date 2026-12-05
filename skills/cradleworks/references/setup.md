@@ -56,6 +56,19 @@ For someone new to Cradleworks. Uses the example project, so nothing of theirs i
 3. `factory docs issues "What happens on the issue"`, so they know what to expect, then
    `factory watch --once`. Costs money: say so.
 
+## Screenshots of UI changes
+
+For a project with a user interface. Off until set, even for a web app.
+
+1. `factory docs issues "Turn them on"`. Go through its four parts with them: the folder in
+   `verify.screenshots`, a browser in the image, a way to start the app in the sandbox with no
+   outside services (ask how their app gets its data and database), and browser tests in
+   `stack.test`. Check: `factory config explain verify.screenshots` shows their folder.
+2. Rebuild the image with the browser and set its new tag. Check: `factory validate` no longer
+   notes the image as missing.
+3. Run the `test` command inside the image once. Check: PNGs appear in the folder. If not, the
+   test output says whether the browser or the app failed to start.
+
 ## Prompt additions for one role
 
 1. `factory docs add-a-project "Prompt additions for one role"`.
